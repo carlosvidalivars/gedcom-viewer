@@ -1,0 +1,11 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "github-token",
+  "windows": ["main"],
+  "permissions": [
+    "allow-token-storage-available",
+    "allow-read-github-token",
+    "allow-store-github-token",
+    "allow-forget-github-token"
+  ]
+}

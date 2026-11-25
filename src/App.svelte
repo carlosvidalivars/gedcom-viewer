@@ -1,0 +1,516 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import { ArrowDown, ArrowUp, ChevronDown, CircleHelp, Crosshair, FolderOpen, GitBranch, GitFork,
+    Maximize, Minus, Plus, RefreshCw, Search, Trees, Users, X } from '@lucide/svelte';
+  import PersonPanel from './components/PersonPanel.svelte';
+  import RepositoryDialog from './components/RepositoryDialog.svelte';
+  import { tokenStorage, credentialAccount, forgetToken, readToken, rememberToken } from './lib/credentials';
+  import { connectEngine } from './lib/engine';
+  import { clean, defaults, readSettings, repositoryKey, saveSettings, synchronize } from './lib/github';
+  import type { Repo, RepositoryContext, Snapshot } from './lib/github';
+  import type { createRenderer } from './lib/renderer';
+  import type { Branches, Details, Direction, Kinship, Layout, Mode, PersonLabel, Stats } from './lib/types';
+
+  let engine: ReturnType<typeof connectEngine>;
+  let renderer: Awaited<ReturnType<typeof createRenderer>> | undefined;
+  let host: HTMLDivElement;
+  let fileInput: HTMLInputElement;
+  let stats = $state<Stats>();
+  let details = $state<Details>();
+  let layout = $state.raw<Layout>();
+  let path = $state<Kinship>();
+  let focus = $state('');
+  let selection = $state('');
+  let mode = $state<Mode>('relatives');
+  let depth = $state(2);
+  let branches = $state<Branches>({});
+  let panel = $state(true);
+  let zoom = $state(100);
+  let source = $state('Árbol de ejemplo');
+  let status = $state('');
+  let error = $state('');
+  let graphicsError = $state('');
+  let busy = $state(false);
+  let dragging = $state(false);
+  let dragCount = 0;
+  let repo = $state<Repo>({ ...defaults });
+  let context = $state<RepositoryContext>();
+  let githubDialog = $state(false);
+  let githubError = $state('');
+  let keychain = $state<string>();
+  let savedAccount = $state<string>();
+  let diagnostics = $state(false);
+  let query = $state('');
+  let results = $state<PersonLabel[]>([]);
+  let searching = $state(false);
+  let resultIndex = $state(-1);
+  let searchTimer: ReturnType<typeof setTimeout>;
+  let blurTimer: ReturnType<typeof setTimeout>;
+  let session = $state.raw<{ key: string; token: string }>();
+  let last: { key: string; snapshot: Snapshot } | undefined;
+  let currentSource = '';
+  let generation = 0;
+  let selectionRequest = 0;
+  let layoutRequest = 0;
+  let searchRequest = 0;
+  let mounted = false;
+  const selectedNode = $derived(layout?.nodes.find(node => node.id === selection));
+  const modes = [{ value: 'relatives', label: 'Familiares', icon: GitBranch },
+    { value: 'ancestors', label: 'Ascendientes', icon: ArrowUp },
+    { value: 'descendants', label: 'Descendientes', icon: ArrowDown }] as const;
+  const describe = (e: unknown) => e instanceof Error ? e.message : String(e);
+
+  onMount(() => {
+    mounted = true;
+    engine = connectEngine();
+    import('./lib/renderer').then(({ createRenderer }) =>
+      createRenderer(host, { select: id => void select(id), branch: toggleBranch, zoom: value => { zoom = value; } })
+    ).then(result => {
+      if (!mounted) { result.destroy(); return; }
+      renderer = result;
+      if (layout) {
+        renderer.scene(layout, focus);
+        renderer.selection(selection, branches);
+        renderer.fit(0);
+      }
+    }).catch(e => { if (mounted) graphicsError = 'No se pudo iniciar el lienzo gráfico. Puedes consultar el árbol mediante la búsqueda y la ficha. ' + describe(e); });
+    void start();
+    return () => {
+      mounted = false;
+      clearTimeout(searchTimer);
+      clearTimeout(blurTimer);
+      engine.destroy();
+      renderer?.destroy();
+    };
+  });
+
+  async function start() {
+    busy = true;
+    try {
+      const saved = await readSettings().catch(() => undefined);
+      if (saved) {
+        repo = saved.repo;
+        last = saved.cached;
+      }
+      const platform = await tokenStorage().catch(() => null);
+      keychain = platform === 'macos' ? 'Llavero de macOS' : platform === 'android' ? 'Android Keystore' : undefined;
+      let token = '';
+      if (repo.auth === 'token') {
+        try { token = await restoreToken(repo); }
+        catch (e) { error = describe(e); }
+      }
+      const key = repositoryKey(repo);
+      if (last?.key === key && repo.offline) {
+        try {
+          await load(last.snapshot.bytes.slice(0), `${repo.owner}/${repo.name}`, { repo: { ...repo }, commit: last.snapshot.commit, token });
+          status = 'Copia local cargada';
+        } catch { last = undefined; }
+      }
+      if (repo.sync === 'startup') {
+        if (repo.auth === 'anonymous' || token) {
+          try { await sync(repo, token); }
+          catch (e) {
+            if (repo.auth === 'token') { githubError = describe(e); githubDialog = true; }
+            else error = describe(e);
+          }
+        } else githubDialog = true;
+      }
+      if (!stats) await loadDemo();
+    } catch (e) { error = describe(e); }
+    finally { busy = false; }
+  }
+
+  async function loadDemo() {
+    const response = await fetch(new URL('./demo.ged', document.baseURI));
+    if (!response.ok) throw new Error('No se pudo cargar el árbol de ejemplo.');
+    await load(await response.arrayBuffer(), 'Árbol de ejemplo');
+  }
+
+  async function load(bytes: ArrayBuffer, title: string, remote?: RepositoryContext) {
+    if (bytes.byteLength > 100 * 1024 * 1024) throw new Error('El límite de importación es de 100 MiB.');
+    const candidate = stats ? connectEngine() : engine;
+    let data: Stats;
+    try {
+      data = await candidate.request('load', { bytes }, [bytes]);
+    } catch (error) {
+      if (candidate !== engine) candidate.destroy();
+      throw error;
+    }
+    if (!mounted) { candidate.destroy(); return; }
+    if (candidate !== engine) {
+      engine.destroy();
+      engine = candidate;
+    }
+    generation++;
+    searchRequest++;
+    currentSource = remote ? repositoryKey(remote.repo) : '';
+    source = title;
+    context = remote;
+    stats = data;
+    focus = data.root;
+    mode = 'relatives';
+    depth = 2;
+    branches = {};
+    details = undefined;
+    path = undefined;
+    query = '';
+    results = [];
+    status = '';
+    searching = false;
+    diagnostics = false;
+    await Promise.all([updateLayout('fit'), select(data.root)]);
+  }
+
+  async function importFile(file?: File) {
+    if (!file || busy) return;
+    busy = true;
+    error = '';
+    try {
+      if (file.size > 100 * 1024 * 1024) throw new Error('El límite de importación es de 100 MiB.');
+      await load(await file.arrayBuffer(), file.name);
+    } catch (e) { error = describe(e); }
+    finally { busy = false; }
+  }
+
+  async function updateLayout(camera: 'fit' | 'focus' | 'keep' = 'keep') {
+    const ticket = ++layoutRequest;
+    const loaded = generation;
+    const central = focus;
+    try {
+      const next = await engine.request('layout', { id: central, mode, depth, collapsed: $state.snapshot(branches) });
+      if (ticket !== layoutRequest || loaded !== generation) return;
+      layout = next;
+      renderer?.scene(next, central, camera === 'keep');
+      renderer?.selection(selection, branches);
+      if (camera === 'fit') renderer?.fit();
+      if (camera === 'focus') renderer?.center(central);
+    } catch (e) { if (ticket === layoutRequest && loaded === generation) error = describe(e); }
+  }
+
+  async function select(id: string, pan = false, refocusIfHidden = false) {
+    const ticket = ++selectionRequest;
+    const loaded = generation;
+    selection = id;
+    path = undefined;
+    panel = true;
+    renderer?.selection(id, branches);
+    if (refocusIfHidden && layout && !layout.nodes.some(node => node.id === id)) {
+      focus = id;
+      branches = {};
+      void updateLayout('focus');
+    } else if (pan) renderer?.center(id);
+    try {
+      const next = await engine.request('details', { id });
+      if (ticket === selectionRequest && loaded === generation) details = next;
+    } catch (e) { if (ticket === selectionRequest && loaded === generation) error = describe(e); }
+  }
+
+  function refocus() {
+    if (busy || !selection || focus === selection) return;
+    focus = selection;
+    path = undefined;
+    branches = {};
+    void updateLayout('focus');
+  }
+
+  function toggleBranch(id: string, direction: Direction) {
+    if (busy) return;
+    const previous = { ...branches[id] };
+    const node = layout?.nodes.find(node => node.id === id);
+    if (!node) return;
+    if (previous[direction]) {
+      delete previous[direction];
+    } else {
+      const families = direction === 'up' ? node.upFamilies : node.downFamilies;
+      if (!families.length) {
+        if (node.distance >= depth && depth < 64) {
+          depth = Math.min(64, node.distance + 1);
+          void updateLayout();
+        }
+        return;
+      }
+      previous[direction] = families;
+    }
+    const { [id]: _, ...rest } = branches;
+    branches = Object.keys(previous).length ? { ...rest, [id]: previous } : rest;
+    void updateLayout();
+  }
+
+  function setMode(value: Mode) {
+    if (busy || mode === value) return;
+    mode = value;
+    branches = {};
+    void updateLayout('fit');
+  }
+
+  function onSearch() {
+    clearTimeout(searchTimer);
+    const ticket = ++searchRequest;
+    const loaded = generation;
+    const input = query.trim();
+    resultIndex = -1;
+    searching = input.length > 0;
+    results = [];
+    if (!input) return;
+    searchTimer = setTimeout(async () => {
+      try {
+        const next = await engine.request('search', { query: input });
+        if (loaded === generation && ticket === searchRequest) results = next;
+      } catch (e) { if (ticket === searchRequest) error = describe(e); }
+    }, 80);
+  }
+
+  function pick(person: PersonLabel) {
+    clearTimeout(blurTimer);
+    searchRequest++;
+    query = '';
+    searching = false;
+    results = [];
+    void select(person.id, true, true);
+  }
+
+  function searchKeys(event: KeyboardEvent) {
+    if (event.key === 'Escape') { searching = false; return; }
+    if (!searching || !results.length) return;
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      const delta = event.key === 'ArrowDown' ? 1 : -1;
+      resultIndex = resultIndex < 0 && delta < 0 ? results.length - 1 : (resultIndex + delta + results.length) % results.length;
+      document.getElementById(`person-option-${resultIndex}`)?.scrollIntoView({ block: 'nearest' });
+    }
+    if (event.key === 'Enter') { event.preventDefault(); pick(results[Math.max(0, resultIndex)]); }
+  }
+
+  async function calculate() {
+    const id = selection;
+    const central = focus;
+    const loaded = generation;
+    try {
+      const result = await engine.request('kinship', { from: central, to: id });
+      if (id === selection && central === focus && loaded === generation) path = result;
+    } catch (e) { error = describe(e); }
+  }
+
+  function knownToken(settings: Repo) {
+    return session?.key === credentialAccount(settings) ? session.token : '';
+  }
+
+  async function restoreToken(settings: Repo) {
+    const account = credentialAccount(settings);
+    const current = knownToken(settings);
+    if (current || !keychain) return current;
+    const token = await readToken(account);
+    if (token) {
+      savedAccount = account;
+      session = { key: account, token };
+    }
+    return token ?? '';
+  }
+
+  async function forgetSavedToken() {
+    const account = savedAccount;
+    if (!account || busy) return;
+    busy = true;
+    githubError = '';
+    try {
+      await forgetToken(account);
+      savedAccount = undefined;
+      if (session?.key === account) session = undefined;
+      if (context && credentialAccount(context.repo) === account) context = { ...context, token: '' };
+      status = 'Token guardado eliminado';
+    } catch (e) { githubError = describe(e); }
+    finally { busy = false; }
+  }
+
+  async function sync(settings: Repo, token: string) {
+    const key = repositoryKey(settings);
+    const previous = last?.key === key ? last.snapshot : undefined;
+    const activeCommit = currentSource === key ? context?.commit : undefined;
+    const skipCommit = settings.offline ? previous?.commit : activeCommit;
+    const next = await synchronize(settings, token, skipCommit);
+    const remote = { repo: { ...settings }, commit: next.commit, token };
+    const bytes = next.bytes ?? (previous?.commit === next.commit ? previous.bytes : undefined);
+    const snapshot = settings.offline && bytes ? { ...next, bytes } : undefined;
+    if (activeCommit !== next.commit) {
+      if (!bytes) throw new Error('No se encontró la copia del GEDCOM.');
+      await load(snapshot ? bytes.slice(0) : bytes, `${settings.owner}/${settings.name}`, remote);
+    } else context = remote;
+    repo = { ...settings };
+    last = snapshot ? { key, snapshot } : undefined;
+    session = token ? { key: credentialAccount(settings), token } : undefined;
+    status = skipCommit === next.commit ? 'La copia ya está actualizada' : 'Sincronización completada';
+    await saveSettings(settings, snapshot).catch(() => { status += ' · Los ajustes no se pudieron guardar'; });
+  }
+
+  async function connect(draft: Repo, value: string, remember: boolean) {
+    if (busy) return;
+    busy = true;
+    githubError = '';
+    try {
+      const settings = clean(draft);
+      const entered = value.trim();
+      const account = credentialAccount(settings);
+      const token = settings.auth === 'token' ? entered || await restoreToken(settings) : '';
+      await sync(settings, token);
+      if (keychain && token && (remember || (entered && savedAccount === account))) {
+        await rememberToken(account, token);
+        savedAccount = account;
+      }
+      error = '';
+      githubDialog = false;
+    } catch (e) { githubError = describe(e); }
+    finally { busy = false; }
+  }
+
+  async function save(draft: Repo) {
+    busy = true;
+    githubError = '';
+    try {
+      const settings = clean(draft);
+      await saveSettings(settings, last?.key === repositoryKey(settings) ? last.snapshot : undefined);
+      repo = settings;
+      if (!settings.offline || last?.key !== repositoryKey(settings)) last = undefined;
+      if (settings.auth === 'anonymous') {
+        session = undefined;
+        if (context) context = { ...context, token: '' };
+      }
+      githubDialog = false;
+      status = 'Ajustes guardados';
+    } catch (e) { githubError = describe(e); }
+    finally { busy = false; }
+  }
+
+  async function refresh() {
+    if (busy) return;
+    busy = true;
+    error = '';
+    try {
+      const token = repo.auth === 'token' ? await restoreToken(repo) : '';
+      if (!token && repo.auth === 'token') { githubError = ''; githubDialog = true; return; }
+      await sync(repo, token);
+    }
+    catch (e) { error = describe(e); }
+    finally { busy = false; }
+  }
+
+  function dragEnter(event: DragEvent) {
+    if (!event.dataTransfer?.types.includes('Files')) return;
+    event.preventDefault();
+    dragCount++;
+    dragging = true;
+  }
+  function drop(event: DragEvent) {
+    if (!event.dataTransfer?.types.includes('Files')) return;
+    event.preventDefault();
+    dragCount = 0;
+    dragging = false;
+    void importFile(event.dataTransfer.files[0]);
+  }
+</script>
+
+<svelte:window ondragenter={dragEnter} ondragleave={() => { dragCount = Math.max(0, dragCount - 1); if (!dragCount) dragging = false; }}
+  ondragover={(event) => { if (event.dataTransfer?.types.includes('Files')) event.preventDefault(); }} ondrop={drop} />
+
+<div class="shell">
+  <header class="topbar">
+    <div class="wordmark"><span class="brand-icon"><Trees size={22} strokeWidth={1.65} /></span><span>Linaje</span></div>
+    <div class="search-area">
+      <div class="search-field">
+        <Search size={18} />
+        <input aria-label="Buscar personas" placeholder="Buscar por nombre o identificador" bind:value={query}
+          disabled={!stats || busy} oninput={onSearch} onkeydown={searchKeys} role="combobox"
+          aria-autocomplete="list" aria-expanded={searching} aria-controls={searching ? 'person-results' : undefined}
+          aria-activedescendant={searching && resultIndex >= 0 ? `person-option-${resultIndex}` : undefined}
+          onfocus={() => { if (query.trim()) onSearch(); }} onblur={() => { blurTimer = setTimeout(() => { searching = false; }, 170); }} />
+        {#if query}<button type="button" class="icon-button" aria-label="Borrar búsqueda" onclick={() => { query = ''; onSearch(); }}><X size={15} /></button>{/if}
+      </div>
+      {#if searching}
+        <div class="search-results" id="person-results" role="listbox" aria-label="Resultados de personas">
+          {#each results as person, i (person.id)}
+            <button class:highlight={i === resultIndex} role="option" aria-selected={i === resultIndex} id={`person-option-${i}`} type="button" onclick={() => pick(person)}><span>{person.name}</span><small>{person.id}</small></button>
+          {:else}<p>Sin coincidencias</p>{/each}
+        </div>
+      {/if}
+    </div>
+    <div class="header-actions">
+      <input bind:this={fileInput} type="file" accept=".ged,.gedcom" class="sr-only" tabindex="-1" onchange={(event) => {
+        const input = event.currentTarget;
+        void importFile(input.files?.[0]);
+        input.value = '';
+      }} />
+      <button class="secondary-button" type="button" disabled={busy} onclick={() => { githubError = ''; githubDialog = true; }}><GitFork size={17} /> <span>GitHub</span></button>
+      <button class="primary-button" type="button" disabled={busy} onclick={() => fileInput.click()}><FolderOpen size={17} /> <span>Abrir GEDCOM</span></button>
+    </div>
+  </header>
+
+  <main>
+    <div class="title-row">
+      <div><div class="source-line"><span class="source-dot"></span><span>{source}</span>{#if context}<button type="button" class="icon-button sync-button" aria-label="Sincronizar de nuevo" title="Sincronizar de nuevo" disabled={busy} onclick={refresh}><RefreshCw size={14} /></button>{/if}</div><h1>Árbol familiar</h1></div>
+      {#if stats}
+        <div class="stats"><Users size={18} /><span><strong>{stats.people.toLocaleString('es')}</strong> personas</span><span class="stat-divider"></span><span><strong>{stats.families.toLocaleString('es')}</strong> familias</span></div>
+      {/if}
+    </div>
+
+    <div class:has-panel={panel} class="workspace">
+      <div class="tree-pane">
+        <div class="canvas" bind:this={host}></div>
+        <div class="tree-top">
+          <div class="modes" role="group" aria-label="Tipo de árbol">
+            {#each modes as item (item.value)}
+              <button type="button" class:active={mode === item.value} aria-pressed={mode === item.value} disabled={!stats || busy} onclick={() => setMode(item.value)}>
+                <item.icon size={15} /> <span>{item.label}</span>
+              </button>
+            {/each}
+          </div>
+          <label class="depth"><span class="depth-prefix">Niveles</span><select aria-label="Niveles de expansión" bind:value={depth} disabled={!stats || busy} onchange={() => updateLayout()}>
+            {#each [...new Set([1, 2, 3, 4, 6, 10, 20, 64, depth])].sort((a, b) => a - b) as levels}
+              <option value={levels}>{levels === 64 ? '64 máx.' : levels}</option>
+            {/each}
+          </select><ChevronDown size={13} /></label>
+        </div>
+
+        {#if !stats || graphicsError}
+          <div class="tree-message">
+            <span class="brand-icon"><Trees size={25} /></span>
+            <h2>{busy ? 'Cargando árbol…' : graphicsError ? 'Lienzo no disponible' : 'Abre tu árbol'}</h2>
+            <p>{graphicsError || 'Elige un archivo GEDCOM o arrástralo a esta ventana.'}</p>
+            {#if !busy && !stats}<button class="primary-button" type="button" onclick={() => fileInput.click()}><FolderOpen size={17} /> Abrir GEDCOM</button>{/if}
+          </div>
+        {/if}
+
+        {#if layout?.truncated}<div class="tree-warning">La vista alcanzó 12.000 personas. Reduce los niveles o cambia la persona central.</div>{/if}
+        {#if !panel && stats}<button class="show-panel secondary-button" type="button" onclick={() => { panel = true; }}>Mostrar ficha</button>{/if}
+
+        <div class="tree-bottom">
+          <div class="legend"><i></i><span>Unidad familiar</span><span class="legend-divider"></span><span>{layout?.nodes.length ?? 0} en vista</span></div>
+          <div class="camera" role="group" aria-label="Controles del árbol">
+            <button type="button" class="icon-button" title="Alejar" aria-label="Alejar" onclick={() => renderer?.zoom(1 / 1.2)}><Minus size={16} /></button>
+            <span>{zoom}%</span>
+            <button type="button" class="icon-button" title="Acercar" aria-label="Acercar" onclick={() => renderer?.zoom(1.2)}><Plus size={16} /></button>
+            <div class="camera-rule"></div>
+            <button type="button" class="icon-button" title="Ajustar a la vista" aria-label="Ajustar a la vista" onclick={() => renderer?.fit()}><Maximize size={16} /></button>
+            <button type="button" class="icon-button" title="Volver al centro" aria-label="Volver al centro" onclick={() => renderer?.center(focus)}><Crosshair size={17} /></button>
+          </div>
+        </div>
+      </div>
+
+      {#if panel}
+        {#key (details?.id ?? '') + ':' + (context?.commit ?? '') + ':' + Boolean(context?.token)}
+          <PersonPanel {details} root={focus} node={selectedNode} flags={(Object.keys(branches[selection] ?? {}) as Direction[])} {context} {path}
+            select={(id) => void select(id, true, true)} focus={refocus} branch={(direction) => toggleBranch(selection, direction)} {calculate} close={() => { panel = false; }} />
+        {/key}
+      {/if}
+    </div>
+
+    <footer>
+      <div aria-live="polite">{busy ? 'Procesando…' : status || 'Arrastra para mover el árbol · Desplázate para acercar o alejar'}</div>
+      {#if stats?.warningCount}<button type="button" class="warning-button" onclick={() => { diagnostics = !diagnostics; }}><CircleHelp size={15} /> {stats.warningCount} {stats.warningCount === 1 ? 'advertencia' : 'advertencias'}</button>{/if}
+    </footer>
+    {#if diagnostics && stats}<div class="diagnostics"><h2>Advertencias del GEDCOM</h2><ul>{#each stats.warnings as warning}<li>{warning}</li>{/each}</ul>{#if stats.warningCount > stats.warnings.length}<p>Se muestran las primeras {stats.warnings.length}.</p>{/if}</div>{/if}
+    {#if error}<div class="error-banner" role="alert"><span>{error}</span><button type="button" class="icon-button" aria-label="Cerrar aviso" onclick={() => { error = ''; }}><X size={17} /></button></div>{/if}
+  </main>
+
+  {#if dragging}<div class="drop-overlay"><FolderOpen size={38} /><strong>Suelta tu archivo GEDCOM</strong></div>{/if}
+  {#if githubDialog}<RepositoryDialog initial={repo} hasToken={Boolean(knownToken(repo))} {keychain} {savedAccount} forget={forgetSavedToken}
+    {busy} error={githubError} dismiss={() => { githubDialog = false; }} {connect} {save} />{/if}
+</div>

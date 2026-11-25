@@ -1,0 +1,24 @@
+export const eventNames: Record<string, string> = {
+  BIRT: 'Nacimiento', DEAT: 'Fallecimiento', BAPM: 'Bautismo', CHR: 'Bautismo',
+  BURI: 'Entierro', CREM: 'Cremación', OCCU: 'Profesión', RESI: 'Residencia',
+  MARR: 'Matrimonio', DIV: 'Divorcio', ADOP: 'Adopción', EMIG: 'Emigración',
+  IMMI: 'Inmigración', CENS: 'Censo', EVEN: 'Evento', EDUC: 'Educación',
+  RETI: 'Jubilación', NATU: 'Naturalización', PROB: 'Sucesión', WILL: 'Testamento', ENGA: 'Compromiso',
+};
+
+export function initials(name: string) {
+  return name.trim().split(/\s+/u).slice(0, 2).map(part => Array.from(part)[0]).join('').toUpperCase();
+}
+
+export function life(birth: string, death: string) {
+  const year = (date: string) => {
+    const match = date.match(/\b\d{3,4}\b/g);
+    if (!match || match.length !== 1 || /@#D|\d\/\d/.test(date)) return date;
+    if (/^(?:ABT|CAL|EST)\b/.test(date)) return `≈ ${match[0]}`;
+    if (date.startsWith('BEF ')) return `< ${match[0]}`;
+    if (date.startsWith('AFT ')) return `> ${match[0]}`;
+    return match[0];
+  };
+  if (!birth && !death) return '';
+  return [birth ? year(birth) : '¿?', death ? year(death) : ''].filter(Boolean).join(' – ');
+}

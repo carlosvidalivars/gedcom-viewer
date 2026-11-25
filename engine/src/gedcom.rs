@@ -1,0 +1,415 @@
+use crate::{Event, Evidence, Family, Media, Person, Source, Tree};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+};
+use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
+
+const EVENTS: &[&str] = &[
+    "BIRT", "DEAT", "BAPM", "CHR", "BURI", "CREM", "OCCU", "RESI", "MARR", "DIV", "ADOP", "EMIG",
+    "IMMI", "CENS", "EVEN", "EDUC", "RETI", "NATU", "PROB", "WILL", "ENGA",
+];
+
+#[derive(Clone, Copy)]
+struct Line<'a> {
+    level: usize,
+    tag: &'a str,
+    value: &'a str,
+}
+
+fn line(input: &str) -> Option<Line<'_>> {
+    let (level, tail) = input.trim().split_once(char::is_whitespace)?;
+    let tail = tail.trim_start();
+    let (tag, value) = tail.split_once(char::is_whitespace).unwrap_or((tail, ""));
+    (!tag.is_empty()).then_some(Line {
+        level: level.parse().ok()?,
+        tag,
+        value: value.trim_start(),
+    })
+}
+
+fn field<'a>(lines: &[Line<'a>], level: usize, tag: &str) -> &'a str {
+    lines
+        .iter()
+        .find(|line| line.level == level && line.tag == tag)
+        .map_or("", |line| line.value)
+}
+
+fn continued(first: &str, lines: &[Line<'_>], level: usize) -> String {
+    let mut text = first.to_owned();
+    for line in lines.iter().filter(|line| line.level == level) {
+        match line.tag {
+            "CONT" => {
+                text.push('\n');
+                text.push_str(line.value);
+            }
+            "CONC" => text.push_str(line.value),
+            _ => {}
+        }
+    }
+    text
+}
+
+fn sections<'a, 'b>(
+    mut lines: &'b [Line<'a>],
+    level: usize,
+) -> impl Iterator<Item = (Line<'a>, &'b [Line<'a>])> {
+    std::iter::from_fn(move || {
+        let start = lines.iter().position(|line| line.level == level)?;
+        let end = lines[start + 1..]
+            .iter()
+            .position(|line| line.level <= level)
+            .map_or(lines.len(), |offset| start + 1 + offset);
+        let section = (lines[start], &lines[start + 1..end]);
+        lines = &lines[end..];
+        Some(section)
+    })
+}
+
+fn media(lines: &[Line<'_>], level: usize) -> Vec<Media> {
+    let title = field(lines, level, "TITL");
+    sections(lines, level)
+        .filter(|(line, _)| line.tag == "FILE" && !line.value.is_empty())
+        .map(|(line, children)| {
+            let nested_title = field(children, level + 1, "TITL");
+            Media {
+                path: continued(line.value, children, level + 1),
+                title: if nested_title.is_empty() {
+                    title
+                } else {
+                    nested_title
+                }
+                .to_owned(),
+            }
+        })
+        .collect()
+}
+
+fn push_unique<T: PartialEq>(values: &mut Vec<T>, value: T) {
+    if !values.contains(&value) {
+        values.push(value);
+    }
+}
+
+fn attachment(
+    line: Line<'_>,
+    children: &[Line<'_>],
+    ids: &mut Vec<String>,
+    inline: &mut Vec<Media>,
+) {
+    if line.value.starts_with('@') {
+        push_unique(ids, line.value.to_owned());
+    } else {
+        inline.extend(media(children, line.level + 1));
+    }
+}
+
+fn event(line: Line<'_>, children: &[Line<'_>]) -> Event {
+    let kind = field(children, 2, "TYPE");
+    Event {
+        kind: if line.tag == "EVEN" && !kind.is_empty() {
+            kind
+        } else {
+            line.tag
+        }
+        .to_owned(),
+        date: field(children, 2, "DATE").to_owned(),
+        place: field(children, 2, "PLAC").to_owned(),
+        value: if line.value == "Y" {
+            String::new()
+        } else {
+            continued(line.value, children, 2)
+        },
+    }
+}
+
+fn evidence(line: Line<'_>, children: &[Line<'_>], target: &mut Evidence) {
+    match line.tag {
+        "NOTE" | "_NOTE" | "SNOTE" => {
+            let note = continued(line.value, children, line.level + 1);
+            if !note.is_empty() {
+                push_unique(&mut target.notes, note);
+            }
+        }
+        "SOUR" if !line.value.is_empty() => {
+            push_unique(&mut target.source_ids, line.value.to_owned())
+        }
+        "OBJE" => attachment(
+            line,
+            children,
+            &mut target.media_ids,
+            &mut target.inline_media,
+        ),
+        _ => {}
+    }
+}
+
+fn event_evidence(
+    line: Line<'_>,
+    children: &[Line<'_>],
+    events: &mut Vec<Event>,
+    target: &mut Evidence,
+) {
+    events.push(event(line, children));
+    for (detail, nested) in sections(children, 2) {
+        evidence(detail, nested, target);
+    }
+}
+
+pub(crate) fn normalize(value: &str) -> String {
+    value
+        .nfd()
+        .filter(|c| !is_combining_mark(*c))
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+#[derive(Default)]
+struct Links {
+    parents: Vec<String>,
+    unions: Vec<String>,
+}
+
+fn record(
+    tree: &mut Tree,
+    records: &[Line<'_>],
+    people_links: &mut Vec<Links>,
+    family_links: &mut Vec<Links>,
+) {
+    let Some((header, lines)) = records.split_first() else {
+        return;
+    };
+    let (id, kind) = (header.tag, header.value);
+    if !id.starts_with('@') || !id.ends_with('@') {
+        return;
+    }
+
+    match kind {
+        "INDI" => {
+            if tree.person_index.contains_key(id) {
+                tree.warn(format!("Identificador de persona duplicado: {id}."));
+                return;
+            }
+            let mut person = Person {
+                id: id.into(),
+                ..Default::default()
+            };
+            let mut links = Links::default();
+            let mut aliases = String::new();
+            for (line, children) in sections(lines, 1) {
+                match line.tag {
+                    "NAME" => {
+                        let display = continued(line.value, children, 2).replace('/', " ");
+                        let display = display.split_whitespace().collect::<Vec<_>>().join(" ");
+                        if person.name.is_empty() {
+                            person.name.clone_from(&display);
+                        }
+                        aliases.push(' ');
+                        aliases.push_str(&display);
+                    }
+                    "SEX" => person.sex = line.value.to_owned(),
+                    "FAMC" => links.parents.push(line.value.to_owned()),
+                    "FAMS" => links.unions.push(line.value.to_owned()),
+                    tag if EVENTS.contains(&tag) => {
+                        event_evidence(line, children, &mut person.events, &mut person.evidence);
+                    }
+                    _ => evidence(line, children, &mut person.evidence),
+                }
+            }
+            if person.name.is_empty() {
+                person.name = "Nombre desconocido".into();
+            }
+            person.search = normalize(&format!("{id} {}{aliases}", person.name));
+            tree.person_index.insert(id.into(), tree.people.len());
+            tree.people.push(person);
+            people_links.push(links);
+        }
+        "FAM" => {
+            let mut family = Family {
+                id: id.into(),
+                ..Default::default()
+            };
+            let mut links = Links::default();
+            for (line, children) in sections(lines, 1) {
+                match line.tag {
+                    "HUSB" | "WIFE" => links.unions.push(line.value.to_owned()),
+                    "CHIL" => links.parents.push(line.value.to_owned()),
+                    tag if EVENTS.contains(&tag) => {
+                        event_evidence(line, children, &mut family.events, &mut family.evidence);
+                    }
+                    _ => evidence(line, children, &mut family.evidence),
+                }
+            }
+            tree.families.push(family);
+            family_links.push(links);
+        }
+        "SOUR" => {
+            let mut source = Source::default();
+            for (line, children) in sections(lines, 1) {
+                match line.tag {
+                    "TITL" => source.title = continued(line.value, children, 2),
+                    "OBJE" => {
+                        attachment(line, children, &mut source.media, &mut source.inline_media)
+                    }
+                    _ => {}
+                }
+            }
+            if source.title.is_empty() {
+                source.title = id.into();
+            }
+            tree.sources.insert(id.into(), source);
+        }
+        "OBJE" => {
+            tree.media.insert(id.into(), media(lines, 1));
+        }
+        "NOTE" | "SNOTE" => {
+            tree.notes.insert(id.into(), continued("", lines, 1));
+        }
+        kind if kind.starts_with("NOTE ") || kind.starts_with("SNOTE ") => {
+            let (_, value) = kind.split_once(char::is_whitespace).unwrap();
+            tree.notes
+                .insert(id.into(), continued(value.trim_start(), lines, 1));
+        }
+        _ => {}
+    }
+}
+
+fn decode(bytes: &[u8]) -> Result<Cow<'_, str>, String> {
+    if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {
+        let little = bytes[0] == 0xff;
+        let (units, remainder) = bytes[2..].as_chunks::<2>();
+        if !remainder.is_empty() {
+            return Err("Fichero UTF-16 incompleto.".into());
+        }
+        let units: Vec<_> = units
+            .iter()
+            .map(|&unit| {
+                if little {
+                    u16::from_le_bytes(unit)
+                } else {
+                    u16::from_be_bytes(unit)
+                }
+            })
+            .collect();
+        return String::from_utf16(&units)
+            .map(Cow::Owned)
+            .map_err(|_| "Fichero UTF-16 inválido.".into());
+    }
+    std::str::from_utf8(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes))
+        .map(Cow::Borrowed)
+        .map_err(|_| "Codificación no admitida. Exporta el GEDCOM como UTF-8.".into())
+}
+
+pub(crate) fn parse(bytes: &[u8]) -> Result<Tree, String> {
+    let content = decode(bytes)?;
+    if content.trim().is_empty() {
+        return Err("El archivo está vacío.".into());
+    }
+    let mut tree = Tree::default();
+    let mut people_links = Vec::new();
+    let mut family_links = Vec::new();
+    let mut records = Vec::new();
+    let mut header = false;
+    let mut trailer = false;
+    let mut previous_level = 0_usize;
+    for (index, raw) in content
+        .split_terminator('\n')
+        .flat_map(|line| line.trim_end_matches('\r').split('\r'))
+        .enumerate()
+    {
+        if raw.trim().is_empty() {
+            continue;
+        }
+        let Some(line) = line(raw) else {
+            tree.warn(format!("Línea {} con formato GEDCOM inválido.", index + 1));
+            continue;
+        };
+        if line.level > previous_level.saturating_add(1) {
+            tree.warn(format!("La línea {} salta un nivel GEDCOM.", index + 1));
+        }
+        previous_level = line.level;
+        if line.level == 0 {
+            header |= line.tag == "HEAD";
+            trailer |= line.tag == "TRLR";
+            record(&mut tree, &records, &mut people_links, &mut family_links);
+            records.clear();
+        }
+        records.push(line);
+    }
+    record(&mut tree, &records, &mut people_links, &mut family_links);
+    if !header || tree.people.is_empty() {
+        return Err("El archivo no contiene una cabecera GEDCOM y registros INDI válidos.".into());
+    }
+    if !trailer {
+        tree.warn("Falta el final de archivo TRLR.".into());
+    }
+
+    let mut family_index = HashMap::with_capacity(tree.families.len());
+    let mut memberships = HashSet::new();
+    let parsed_families = std::mem::take(&mut tree.families);
+    for (family, links) in parsed_families.into_iter().zip(family_links) {
+        let family_id = family.id.clone();
+        let i = tree.families.len();
+        if family_index.contains_key(&family_id) {
+            tree.warn(format!("Identificador de familia duplicado: {family_id}."));
+            continue;
+        }
+        family_index.insert(family_id.clone(), i);
+        tree.families.push(family);
+        for (ids, adult) in [(links.unions, true), (links.parents, false)] {
+            for id in ids {
+                if let Some(&p) = tree.person_index.get(&id) {
+                    link(&mut tree, &mut memberships, i, p, adult);
+                } else {
+                    tree.warn(format!(
+                        "{family_id} hace referencia a una persona desconocida: {id}."
+                    ));
+                }
+            }
+        }
+    }
+    for (p, links) in people_links.into_iter().enumerate() {
+        for (ids, adult) in [(links.unions, true), (links.parents, false)] {
+            for id in ids {
+                if let Some(&f) = family_index.get(&id) {
+                    link(&mut tree, &mut memberships, f, p, adult);
+                } else {
+                    tree.warn(format!(
+                        "{} hace referencia a una familia desconocida: {id}.",
+                        tree.people[p].id
+                    ));
+                }
+            }
+        }
+    }
+    for i in 0..tree.families.len() {
+        if tree.families[i].adults.is_empty() {
+            tree.warn(format!(
+                "{} carece de progenitores o parejas identificados.",
+                tree.families[i].id
+            ));
+        }
+    }
+    Ok(tree)
+}
+
+fn link(
+    tree: &mut Tree,
+    memberships: &mut HashSet<(usize, usize, bool)>,
+    f: usize,
+    p: usize,
+    adult: bool,
+) {
+    if !memberships.insert((f, p, adult)) {
+        return;
+    }
+    let family = &mut tree.families[f];
+    let person = &mut tree.people[p];
+    if adult {
+        family.adults.push(p);
+        person.unions.push(f);
+    } else {
+        family.children.push(p);
+        person.parents.push(f);
+    }
+}

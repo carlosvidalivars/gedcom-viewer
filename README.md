@@ -1,0 +1,68 @@
+# Linaje
+
+Visor genealógico de lectura para web y Tauri 2. Abre un GEDCOM local, explora el ejemplo ficticio o sincroniza el árbol familiar desde GitHub.
+
+## Ejecutar
+
+Usa Node.js 22.12 o posterior y las herramientas de Rust. La compilación se verificó con Node.js 26.5 y Rust 1.100.
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.126 --locked
+npm ci
+npm run dev
+```
+
+Vite sirve el visor en `http://127.0.0.1:1420`. Abre un archivo con **Abrir GEDCOM** o arrástralo a la ventana. La búsqueda acepta nombres sin tildes e identificadores GEDCOM. **Centrar aquí** cambia la persona de referencia de la vista y del cálculo de parentesco. Los controles de rama y el selector de niveles amplían o reducen lo que aparece en el lienzo.
+
+```sh
+npm run check
+npm test
+npm run build
+npm run tauri -- build --bundles app   # paquete .app en macOS
+```
+
+Sirve `dist/` desde un servidor estático que entregue `.wasm` con el tipo `application/wasm`. Para Windows y Linux usa `npm run tauri -- build` en el sistema de destino. Para móvil, instala el SDK correspondiente, ejecuta `npm run tauri -- android init` o `npm run tauri -- ios init` una vez y usa después `android dev`, `android build`, `ios dev` o `ios build`. El entorno de este proyecto permitió compilar macOS ARM64. Windows, Linux, Android e iOS quedan pendientes de validación en sus propios entornos. [Requisitos por plataforma de Tauri](https://v2.tauri.app/start/prerequisites/)
+
+## Datos de GitHub
+
+[gedcom-tree-manager](https://github.com/carlosvidalivars/gedcom-tree-manager) contiene la especificación inicial. Su rama `main` no contiene un GEDCOM ni archivos multimedia. El árbol y los adjuntos residen en [vidal-ivars-tree](https://github.com/carlosvidalivars/vidal-ivars-tree). Estos son los valores iniciales del visor.
+
+| Ajuste | Valor |
+| --- | --- |
+| Propietario | `carlosvidalivars` |
+| Repositorio | `vidal-ivars-tree` |
+| Rama | `main` |
+| Ruta del GEDCOM | `vidal-ivars-tree.ged` |
+| Ruta base de adjuntos | Vacía. Se usa la carpeta del GEDCOM, en este caso la raíz. |
+| Autenticación | PAT de GitHub |
+| Sincronización | Manual. La copia local se activa por separado. |
+
+El GEDCOM publicado usa 5.5.1 y UTF-8. Combina identificadores numéricos y descriptivos, entre ellos `@I…@`, `@I_…@`, `@F…@`, `@F_…@`, `@S_…@` y `@M_…@`. Las fotografías están en `retratos/`. Los objetos multimedia enlazan archivos JPG y PDF mediante `FILE` con rutas relativas. Entre las carpetas documentales figuran `certificados-nacimiento/`, `certificados-matrimonio/`, `certificados-defuncion/`, `boletines/`, `sumarios/`, `prensa/`, `padrones/`, `quintas/`, `tumbas/` y `recuerdos-familiares/`. Solo se muestran los adjuntos referenciados en el GEDCOM.
+
+Abre **GitHub**, introduce un PAT de permisos granulares con acceso al repositorio y permiso **Contents: Read** y elige **Sincronizar**. Para repositorios públicos puedes usar acceso anónimo. El GEDCOM y los adjuntos se leen desde el mismo commit. Al sincronizar de nuevo se reutiliza la copia de ese commit si sigue disponible. En modo **Al abrir el visor**, el repositorio privado usa el token guardado si está disponible. Marca **Recordar el token al sincronizar** para guardarlo por repositorio. En macOS se guarda en el Llavero. En la aplicación Android (Android 6 o posterior), el token se cifra con una clave de Android Keystore. **Olvidar token** borra la credencial guardada. En el navegador y en los demás sistemas, el token vive en memoria durante la sesión. Si activas la copia local, IndexedDB conserva el GEDCOM y su revisión entre sesiones. Los adjuntos se descargan al abrirlos. [API de contenidos de GitHub](https://docs.github.com/en/rest/repos/contents#get-repository-content)
+
+## Arquitectura
+
+- **Rust y WebAssembly.** El importador consume un registro de nivel cero cada vez y resuelve un grafo de personas y unidades familiares con índices enteros. La búsqueda normaliza los nombres una vez. Las consultas devuelven la ficha, el camino de parentesco más corto o la vista solicitada. El GEDCOM se transfiere al Web Worker, que libera su memoria al reemplazar el árbol.
+- **Distribución.** El recorrido asigna generaciones desde la persona central, comparte los nodos al reencontrar una persona y corta recorridos cíclicos. Las parejas comparten un bloque y los hermanos sin pareja visible se agrupan. Las pasadas de distribución acercan las ramas vinculadas respetando la separación entre tarjetas. Las conexiones de la persona seleccionada se resaltan y el zoom se conserva al cambiar los niveles. La vista de descendencia sigue el linaje de la persona central y muestra las parejas de sus descendientes. La de familiares recorre también las ramas de las parejas y de otros parientes.
+- **Svelte, TypeScript, Tailwind y PixiJS.** PixiJS usa WebGL con respaldo Canvas 2D. El renderizador instancia solo las tarjetas dentro del encuadre, recorta los conectores y reduce el detalle durante el alejamiento. Redibuja al cambiar la cámara o la escena. WebGPU queda fuera de la configuración hasta poder medir una ventaja en las plataformas objetivo.
+- **Tauri 2 e IndexedDB.** El escritorio y el móvil reutilizan el cliente y el motor del navegador. IndexedDB basta para guardar la última copia y los ajustes. GitHub admite las solicitudes CORS del cliente, lo que permite compartir la sincronización sin incorporar un backend, SQLite o Reqwest. Los GEDCOM abiertos como archivos se procesan localmente. [GitHub REST y CORS](https://docs.github.com/en/rest/using-the-rest-api/using-cors-and-jsonp-to-make-cross-origin-requests)
+
+Los archivos de bloqueo fijan Svelte 5.59.1, TypeScript 6.0.3, PixiJS 8.23.0, Tailwind 4.3.5, Vite 8.3.8, CLI Tauri 2.12.6 y crate Tauri 2.12.7. El CLI y la biblioteca de `wasm-bindgen` usan 0.2.126.
+
+## Validación y alcance
+
+```sh
+cargo build --release --locked --manifest-path engine/Cargo.toml --example profile
+engine/target/release/examples/profile 50000
+engine/target/release/examples/profile ../vidal-ivars-tree/vidal-ivars-tree.ged
+```
+
+Las pruebas cubren fechas originales, notas y fuentes enlazadas, importaciones UTF-16, referencias ausentes, uniones múltiples, ramas, ciclos y parentesco. El perfil de Rust informa del tiempo de importación, distribución y búsqueda. Las cifras dependen del árbol y del equipo y excluyen el navegador, la GPU y la red. En una ejecución de referencia en Apple M1 Pro, 50.000 personas sintéticas se importaron en 127 ms y la vista de 12.000 nodos se distribuyó en 14 ms. El proceso de prueba registró un pico de 95 MiB. La copia local del árbol, con 516 personas y 183 familias, se importó en 3,4 ms y la vista se distribuyó en 0,45 ms.
+
+El visor admite UTF-8 y UTF-16 con BOM. El límite de importación local es 100 MiB y el de cada adjunto de GitHub, 25 MiB. Cada vista incluye como máximo 12.000 personas y 64 niveles de recorrido. Los individuos de otros componentes siguen disponibles en la búsqueda. Los adjuntos de un archivo local se listan por ruta y los archivos relativos se resuelven al conectar una fuente GitHub. El soporte GEDCOM se centra en personas, familias, eventos, notas, fuentes y objetos. Las extensiones sin soporte se omiten y el camino de parentesco describe los vínculos registrados, con independencia de que sean biológicos o adoptivos.
+
+## Referencias
+
+[Topola 005c388](https://github.com/PeWu/topola/tree/005c38874e00e37d07c2c4737e9edd9883a33ddd) sirvió de referencia para la separación de vistas, el tratamiento de familias y los conectores. Sus diagramas usan jerarquías D3 y `d3-flextree`, con medición de cajas antes de distribuirlas. [Topola Viewer 3e2fe29](https://github.com/PeWu/topola-viewer/tree/3e2fe29753b19c044519714fec116f4fb8f23be6) sirvió de referencia para la navegación, el enfoque, los expansores, las transiciones y la ficha de persona. Ambos usan Apache 2.0. Linaje implementa la distribución y el renderizado de forma independiente y no incorpora código ni recursos gráficos de los proyectos de referencia.

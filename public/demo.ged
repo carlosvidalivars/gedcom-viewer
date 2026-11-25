@@ -1,0 +1,130 @@
+0 HEAD
+1 SOUR LINAJE
+1 GEDC
+2 VERS 5.5.1
+2 FORM LINEAGE-LINKED
+1 CHAR UTF-8
+0 @I1@ INDI
+1 NAME Elena /Romero Vidal/
+1 SEX F
+1 BIRT
+2 DATE 12 MAY 1958
+2 PLAC Valencia, España
+1 OCCU Profesora
+1 NOTE Este árbol de ejemplo contiene personas y vínculos ficticios.
+0 @I2@ INDI
+1 NAME Gabriel /Navarro Soler/
+1 SEX M
+1 BIRT
+2 DATE 3 FEB 1956
+2 PLAC Alacant, España
+0 @I3@ INDI
+1 NAME Inés /Vidal Torres/
+1 SEX F
+1 BIRT
+2 DATE ABT 1933
+1 DEAT
+2 DATE 2018
+0 @I4@ INDI
+1 NAME Julián /Romero Serra/
+1 SEX M
+1 BIRT
+2 DATE 1929
+1 DEAT
+2 DATE 2009
+0 @I5@ INDI
+1 NAME Lucía /Romero Vidal/
+1 SEX F
+1 BIRT
+2 DATE 1961
+0 @I6@ INDI
+1 NAME Mateo /Navarro Romero/
+1 SEX M
+1 BIRT
+2 DATE 1985
+0 @I7@ INDI
+1 NAME Clara /Navarro Romero/
+1 SEX F
+1 BIRT
+2 DATE 1988
+0 @I8@ INDI
+1 NAME Teresa /Torres Ferrer/
+1 SEX F
+1 BIRT
+2 DATE 1904
+1 DEAT
+2 DATE 1980
+0 @I9@ INDI
+1 NAME Miquel /Vidal Bosch/
+1 SEX M
+1 BIRT
+2 DATE 1902
+1 DEAT
+2 DATE 1975
+0 @I10@ INDI
+1 NAME Roser /Serra Prats/
+1 SEX F
+1 BIRT
+2 DATE 1907
+1 DEAT
+2 DATE 1991
+0 @I11@ INDI
+1 NAME Arturo /Romero Blasco/
+1 SEX M
+1 BIRT
+2 DATE 1901
+1 DEAT
+2 DATE 1970
+0 @I12@ INDI
+1 NAME Tomás /Iborra Sanz/
+1 SEX M
+1 BIRT
+2 DATE 1986
+0 @I13@ INDI
+1 NAME Vera /Iborra Navarro/
+1 SEX F
+1 BIRT
+2 DATE 2016
+0 @I14@ INDI
+1 NAME Sara /Ferrer Puig/
+1 SEX F
+1 BIRT
+2 DATE 1960
+0 @I15@ INDI
+1 NAME Alba /Navarro Ferrer/
+1 SEX F
+1 BIRT
+2 DATE 1994
+0 @F1@ FAM
+1 HUSB @I4@
+1 WIFE @I3@
+1 CHIL @I1@
+1 CHIL @I5@
+1 MARR
+2 DATE 1955
+0 @F2@ FAM
+1 HUSB @I2@
+1 WIFE @I1@
+1 CHIL @I6@
+1 CHIL @I7@
+1 MARR
+2 DATE 1982
+1 DIV
+2 DATE 1991
+0 @F3@ FAM
+1 HUSB @I9@
+1 WIFE @I8@
+1 CHIL @I3@
+0 @F4@ FAM
+1 HUSB @I11@
+1 WIFE @I10@
+1 CHIL @I4@
+0 @F5@ FAM
+1 HUSB @I12@
+1 WIFE @I7@
+1 CHIL @I13@
+0 @F6@ FAM
+1 HUSB @I2@
+1 WIFE @I14@
+1 CHIL @I15@
+0 TRLR

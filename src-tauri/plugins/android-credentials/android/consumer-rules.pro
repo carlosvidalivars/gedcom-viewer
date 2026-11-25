@@ -1,0 +1,2 @@
+-keep class app.linaje.credentials.CredentialsPlugin { *; }
+-keep class app.linaje.credentials.CredentialArgs { *; }

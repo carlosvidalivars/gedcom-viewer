@@ -1,0 +1,114 @@
+<script lang="ts">
+  import { ArrowDown, ArrowRight, ArrowUp, CalendarDays, Crosshair, Fingerprint, GitBranch, MapPin, X } from '@lucide/svelte';
+  import Attachments from './Attachments.svelte';
+  import { eventNames, initials, life } from '../lib/format';
+  import type { RepositoryContext } from '../lib/github';
+  import type { Details, Direction, Kinship, TreeNode } from '../lib/types';
+
+  let { details, root, node, flags, context, path, select, focus, branch, calculate, close }: {
+    details?: Details; root: string; node?: TreeNode; flags: Direction[]; context?: RepositoryContext;
+    path?: Kinship; select: (id: string) => void; focus: () => void; branch: (direction: Direction) => void;
+    calculate: () => void; close: () => void;
+  } = $props();
+
+  const birth = $derived(details?.events.find(event => event.kind === 'BIRT'));
+  const death = $derived(details?.events.find(event => event.kind === 'DEAT'));
+  const otherEvents = $derived(details?.events.filter(event => event !== birth && event !== death) ?? []);
+</script>
+
+<aside class="person-panel" aria-label="Ficha de persona">
+  <div class="panel-bar"><span><Fingerprint size={16} /> Ficha personal</span><button type="button" class="icon-button panel-close" aria-label="Cerrar ficha" onclick={close}><X size={17} /></button></div>
+  {#if details}
+    <div class="profile">
+      <div class:rose={details.sex === 'F'} class="avatar">{initials(details.name)}</div>
+      <h2>{details.name}</h2>
+      {#if birth?.date || death?.date}<p class="profile-dates">{life(birth?.date ?? '', death?.date ?? '')}</p>{/if}
+      <div class="profile-actions">
+        <button class="focus-button" type="button" onclick={focus} disabled={details.id === root}><Crosshair size={16} /> {details.id === root ? 'Persona central' : 'Centrar aquí'}</button>
+        {#if node?.canUp}<button class="icon-button branch-button" type="button" title={(!node.upFamilies.length || flags.includes('up')) ? 'Expandir ascendencia' : 'Contraer ascendencia'} aria-label={(!node.upFamilies.length || flags.includes('up')) ? 'Expandir ascendencia' : 'Contraer ascendencia'} onclick={() => branch('up')}><ArrowUp size={16} class={(!node.upFamilies.length || flags.includes('up')) ? 'muted' : ''} /></button>{/if}
+        {#if node?.canDown}<button class="icon-button branch-button" type="button" title={(!node.downFamilies.length || flags.includes('down')) ? 'Expandir descendencia' : 'Contraer descendencia'} aria-label={(!node.downFamilies.length || flags.includes('down')) ? 'Expandir descendencia' : 'Contraer descendencia'} onclick={() => branch('down')}><ArrowDown size={16} class={(!node.downFamilies.length || flags.includes('down')) ? 'muted' : ''} /></button>{/if}
+      </div>
+    </div>
+
+    {#if birth || death || otherEvents.length}
+      <section>
+        <h3>Datos biográficos</h3>
+        {#each [birth, death, ...otherEvents].filter(Boolean) as event}
+          {#if event}
+            <div class="event-row">
+              <div class="event-icon">{#if event.place}<MapPin size={15} />{:else}<CalendarDays size={15} />{/if}</div>
+              <div><strong>{eventNames[event.kind] ?? event.kind}</strong>
+                <div>{[event.date, event.value].filter(Boolean).join(' · ')}</div>
+                {#if event.place}<div>{event.place}</div>{/if}
+              </div>
+            </div>
+          {/if}
+        {/each}
+      </section>
+    {/if}
+
+    {#if details.families.length}
+      <section>
+        <h3>Familia</h3>
+        {#each details.families as family (family.id + family.role)}
+          <div class="family-group">
+            {#if family.adults.length}
+              <h4>{family.role === 'child' ? 'Progenitores' : 'Pareja'}</h4>
+              {#each family.adults as person (person.id)}
+                <button class="relative" type="button" onclick={() => select(person.id)}><span>{person.name}</span><ArrowRight size={14} /></button>
+              {/each}
+            {/if}
+            {#each family.events as event}
+              <p class="family-event">{[eventNames[event.kind] ?? event.kind, event.date, event.place, event.value].filter(Boolean).join(' · ')}</p>
+            {/each}
+            {#if family.children.length}
+              <h4>{family.role === 'child' ? 'Hermanos' : 'Hijos'}</h4>
+              {#each family.children as person (person.id)}
+                <button class="relative" type="button" onclick={() => select(person.id)}><span>{person.name}</span><ArrowRight size={14} /></button>
+              {/each}
+            {/if}
+            {#if family.notes.length || family.sources.length || family.media.length}
+              <details class="family-evidence"><summary>Notas y fuentes de la familia</summary>
+                {#each family.notes as note}<p class="note">{note}</p>{/each}
+                <Attachments media={family.media} {context} />
+                {#each family.sources as source (source.id)}
+                  <div class="source-entry"><p>{source.title}</p><Attachments media={source.media} {context} /></div>
+                {/each}
+              </details>
+            {/if}
+          </div>
+        {/each}
+      </section>
+    {/if}
+
+    {#if details.id !== root}
+      <section>
+        <button class="focus-button kinship" type="button" onclick={calculate}><GitBranch size={16} /> Ver parentesco con la persona central</button>
+        {#if path}
+          {#if path.length}
+            <ol class="kinship-steps">
+              {#each path as step (step.id)}
+                <li><button class="relative" type="button" onclick={() => select(step.id)}><span>{step.name}</span><ArrowRight size={14} /></button><small>{step.relation}</small></li>
+              {/each}
+            </ol>
+          {:else}<p class="quiet">No se encontró un vínculo familiar.</p>{/if}
+        {/if}
+      </section>
+    {/if}
+
+    {#if details.notes.length}
+      <section><h3>Notas</h3>{#each details.notes as note}<p class="note">{note}</p>{/each}</section>
+    {/if}
+    {#if details.media.length}
+      <section><h3>Fotografías y documentos</h3><Attachments media={details.media} {context} /></section>
+    {/if}
+    {#if details.sources.length}
+      <section><h3>Fuentes</h3>{#each details.sources as source (source.id)}
+        <div class="source-entry"><p>{source.title}</p><Attachments media={source.media} {context} /></div>
+      {/each}</section>
+    {/if}
+    <div class="panel-id">{details.id}</div>
+  {:else}
+    <div class="panel-placeholder">Selecciona una persona en el árbol o en la búsqueda.</div>
+  {/if}
+</aside>
