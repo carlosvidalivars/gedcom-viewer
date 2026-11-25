@@ -28,6 +28,11 @@ fn preserves_events_and_resolves_individual_and_family_evidence() {
 2 DATE BET 1902 AND 1904
 2 PLAC Altea, España
 2 SOUR @S1@
+1 DEAT
+2 DATE BEF 1980
+2 PLAC Dénia, España
+1 OCCU Bibliotecaria
+2 CONT Investigadora
 1 FAMC @F1@
 1 NOTE @N1@
 0 @I-2@ INDI
@@ -66,6 +71,13 @@ fn preserves_events_and_resolves_individual_and_family_evidence() {
         details["families"][0]["sources"][0]["media"][0]["title"],
         "Documento original"
     );
+    let layout = json(&tree.layout("@I-R1@", "relatives", 2, "{}").unwrap());
+    let person = &layout["nodes"][0];
+    assert_eq!(person["birth"], "BET 1902 AND 1904");
+    assert_eq!(person["birthPlace"], "Altea, España");
+    assert_eq!(person["death"], "BEF 1980");
+    assert_eq!(person["deathPlace"], "Dénia, España");
+    assert_eq!(person["occupation"], "Bibliotecaria\nInvestigadora");
     assert_eq!(json(&tree.stats())["warningCount"], 0);
 }
 
@@ -151,7 +163,7 @@ fn deep_view_keeps_households_together_without_overlapping_cards() {
     for id in ["@F2@", "@F6@"] {
         let adults = find_union(id)["adults"].as_array().unwrap();
         let adult = |i: usize| &nodes[adults[i].as_u64().unwrap() as usize];
-        assert!((x(adult(0)) - x(adult(1))).abs() < 245.0, "{id}");
+        assert!((x(adult(0)) - x(adult(1))).abs() < 301.0, "{id}");
     }
 
     let mut positions: Vec<_> = nodes
@@ -161,7 +173,7 @@ fn deep_view_keeps_households_together_without_overlapping_cards() {
     positions.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
     for pair in positions.windows(2) {
         if pair[0].0 == pair[1].0 {
-            assert!(pair[1].1 - pair[0].1 >= 243.99);
+            assert!(pair[1].1 - pair[0].1 >= 299.99);
         }
     }
     assert_eq!(x(&nodes[0]), 0.0);

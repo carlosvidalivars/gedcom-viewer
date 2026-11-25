@@ -1,7 +1,7 @@
 use super::Union;
 use std::collections::{BTreeMap, HashMap};
 
-const COLUMN: f32 = 244.0;
+const COLUMN: f32 = 300.0;
 
 pub(super) fn positions(generations: &[i32], unions: &[Union<'_>]) -> Vec<f32> {
     let mut groups = Groups::new(generations.len());

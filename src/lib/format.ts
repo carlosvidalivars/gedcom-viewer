@@ -22,3 +22,15 @@ export function life(birth: string, death: string) {
   if (!birth && !death) return '';
   return [birth ? year(birth) : '¿?', death ? year(death) : ''].filter(Boolean).join(' – ');
 }
+
+const gedcomDateWords: Record<string, string> = {
+  JAN: 'ene', FEB: 'feb', MAR: 'mar', APR: 'abr', MAY: 'may', JUN: 'jun',
+  JUL: 'jul', AUG: 'ago', SEP: 'sep', OCT: 'oct', NOV: 'nov', DEC: 'dic',
+  ABT: 'hacia', CAL: 'calc.', EST: 'est.', BEF: 'antes de', AFT: 'después de',
+  BET: 'entre', AND: 'y', FROM: 'desde', TO: 'hasta',
+};
+
+export function cardDate(date: string) {
+  if (!/^(?:[A-Z]{2,4} |\d)/.test(date) || /[@()]/.test(date)) return date;
+  return date.replace(/\b[A-Z]{2,4}\b/g, word => gedcomDateWords[word] ?? word);
+}

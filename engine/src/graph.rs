@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 type Collapsed = HashMap<String, HashMap<String, Vec<String>>>;
 const MAX_NODES: usize = 12_000;
-const ROW: f32 = 158.0;
+const ROW: f32 = 232.0;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -15,7 +15,10 @@ struct Node<'a> {
     name: &'a str,
     sex: &'a str,
     birth: &'a str,
+    birth_place: &'a str,
     death: &'a str,
+    death_place: &'a str,
+    occupation: &'a str,
     generation: i32,
     x: f32,
     y: f32,
@@ -199,12 +202,13 @@ pub(crate) fn layout(
         .map(|&i| {
             let p = &tree.people[i];
             let at = &placements[&i];
-            let date = |kind| {
-                p.events
-                    .iter()
-                    .find(|event| event.kind == kind)
-                    .map_or("", |event| event.date.as_str())
-            };
+            let event = |kind| p.events.iter().find(|event| event.kind == kind);
+            let birth = event("BIRT");
+            let death = event("DEAT");
+            let occupation = p
+                .events
+                .iter()
+                .find(|event| event.kind == "OCCU" && !event.value.is_empty());
             let branch = |direction: Direction, enabled: bool, families: &[usize]| {
                 if !enabled || !at.expandable {
                     return (false, Vec::new());
@@ -233,8 +237,11 @@ pub(crate) fn layout(
                 id: &p.id,
                 name: &p.name,
                 sex: &p.sex,
-                birth: date("BIRT"),
-                death: date("DEAT"),
+                birth: birth.map_or("", |event| event.date.as_str()),
+                birth_place: birth.map_or("", |event| event.place.as_str()),
+                death: death.map_or("", |event| event.date.as_str()),
+                death_place: death.map_or("", |event| event.place.as_str()),
+                occupation: occupation.map_or("", |event| event.value.as_str()),
                 generation: at.generation,
                 x: x[at.slot] - offset,
                 y: ROW * at.generation as f32,

@@ -1,12 +1,9 @@
 import 'pixi.js/unsafe-eval';
-import { Application, Container, Graphics, Text } from 'pixi.js';
-import { initials, life } from './format';
+import { Application, CanvasSource, Container, Graphics, Sprite, Texture } from 'pixi.js';
+import { accent, activeFill, cardFill, cardH, cardW, compactFont, compactLineHeight, compactName,
+  compactNameWidth, drawPersonCard, selectedNameBadge } from './person-card';
 import type { Branches, Direction, Layout, TreeNode, Union } from './types';
 
-const cardW = 202;
-const cardH = 72;
-const ink = 0x202e25;
-const accent = 0x42664b;
 const lineColor = 0x929b8b;
 
 type Point = { x: number; y: number };
@@ -138,22 +135,18 @@ function drawVisibleLine(graphics: Graphics, a: Point, b: Point, view: Bounds) {
   }
 }
 
-function text(value: string, x: number, y: number, size: number, color: number, weight: '500' | '700' = '500') {
-  const label = new Text({ text: value, style: { fontFamily: 'Manrope Variable, sans-serif', fontSize: size, fontWeight: weight, fill: color }, resolution: 1.5 });
-  label.position.set(x, y);
-  return label;
-}
-
 export async function createRenderer(host: HTMLElement, actions: {
   select: (id: string) => void;
   branch: (id: string, direction: Direction) => void;
   zoom: (value: number) => void;
 }) {
   const application = new Application();
+  const resolution = Math.min(window.devicePixelRatio, 2);
   await Promise.all([
     application.init({ preference: ['webgl', 'canvas'], backgroundAlpha: 0, antialias: true,
-      autoStart: false, resolution: Math.min(window.devicePixelRatio, 2), autoDensity: true }),
-    document.fonts.load('700 13px "Manrope Variable"'),
+      autoStart: false, resolution, autoDensity: true }),
+    document.fonts.load('700 18px "Manrope Variable"'),
+    document.fonts.load('500 14px "Manrope Variable"'),
   ]);
   const canvas = application.canvas;
   canvas.setAttribute('aria-label', 'Árbol genealógico interactivo');
@@ -161,16 +154,24 @@ export async function createRenderer(host: HTMLElement, actions: {
   host.appendChild(canvas);
   const edges = new Graphics();
   const activeEdges = new Graphics();
-  const overview = new Graphics();
+  const overviewSource = new CanvasSource({ width: 1, height: 1, resolution, transparent: true });
+  const overviewTexture = new Texture({ source: overviewSource, dynamic: true });
+  const overview = new Sprite(overviewTexture);
+  const overviewNames = new Map<string, ReturnType<typeof compactName>>();
   const cards = new Container();
   const world = new Container();
-  world.addChild(edges, activeEdges, overview, cards);
-  application.stage.addChild(world);
+  world.addChild(edges, activeEdges, cards);
+  const labels = new Container();
+  application.stage.addChild(world, overview, labels);
   const views = new Map<string, { container: Container; style: string }>();
   const rows = new Map<number, TreeNode[]>();
   let segments: Connector[] = [];
   let nodes: TreeNode[] = [];
+  let treeBounds: Bounds | undefined;
+  let overviewFrame: { camera: Camera; width: number; height: number; selected: string; coversTree: boolean } | undefined;
   let selected = '';
+  let badge: (ReturnType<typeof selectedNameBadge> & { name: string; maxWidth: number }) | undefined;
+  let selectedNode: TreeNode | undefined;
   let focus = '';
   let collapsed: Branches = {};
   let camera: Camera = { x: 0, y: 0, scale: 1 };
@@ -179,58 +180,6 @@ export async function createRenderer(host: HTMLElement, actions: {
   let requested = 0;
   let motion: { from: Camera; to: Camera; at: number; duration: number } | undefined;
 
-  function drawNode(node: TreeNode) {
-    const active = selected === node.id;
-    const root = focus === node.id;
-    const flags = collapsed[node.id];
-    const card = new Container();
-    card.position.set(node.x, node.y);
-    const graphics = new Graphics();
-    graphics.roundRect(-cardW / 2, -cardH / 2 + 3, cardW, cardH, 13).fill({ color: ink, alpha: 0.07 });
-    graphics.roundRect(-cardW / 2, -cardH / 2, cardW, cardH, 13)
-      .fill(active ? 0xe8efe0 : 0xfffdf9).stroke({ width: active ? 1.8 : 1, color: active ? accent : 0xd4d7c9 });
-    const avatarColor = node.sex === 'F' ? 0xeee1d5 : node.sex === 'M' ? 0xe0e8df : 0xe9e7df;
-    graphics.roundRect(-88, -17, 34, 34, 10).fill(active ? 0x3f6148 : avatarColor);
-    if (root) graphics.circle(87, -23, 3).fill(accent);
-    if (camera.scale >= 0.63) {
-      for (const [direction, enabled, open, sign] of [['up', node.canUp, node.upFamilies.length > 0, -1], ['down', node.canDown, node.downFamilies.length > 0, 1]] as const) {
-        if (!enabled) continue;
-        const y = (cardH / 2 + 5) * sign;
-        const closed = !open || Boolean(flags?.[direction]);
-        graphics.circle(0, y, 7).fill(closed ? accent : 0xfcfaf4).stroke({ width: 1, color: 0x8e9f8c });
-        const color = closed ? 0xffffff : accent;
-        graphics.moveTo(-3, y).lineTo(3, y).stroke({ width: 1.2, color });
-        if (closed) graphics.moveTo(0, y - 3).lineTo(0, y + 3).stroke({ width: 1.2, color });
-      }
-    }
-    card.addChild(graphics);
-    if (camera.scale >= 0.34) {
-      const monogram = text(initials(node.name), -71, 0, 12, active ? 0xffffff : 0x4d5d4c, '700');
-      monogram.anchor.set(0.5);
-      const date = life(node.birth, node.death);
-      const chars = Array.from(node.name.slice(0, 180));
-      const name = text(node.name.length > 180 ? chars.join('') + '…' : node.name, -44, date ? -18 : -9, 13, ink, '700');
-      if (name.width > 130) {
-        let low = 1;
-        let high = chars.length;
-        while (low < high) {
-          const mid = (low + high + 1) >>> 1;
-          name.text = chars.slice(0, mid).join('') + '…';
-          if (name.width <= 130) low = mid;
-          else high = mid - 1;
-        }
-        name.text = chars.slice(0, low).join('') + '…';
-      }
-      card.addChild(monogram, name);
-      if (date) {
-        const label = text(date, -44, 3, 11, 0x5d6d60);
-        if (label.width <= 132) card.addChild(label);
-        else label.destroy();
-      }
-    }
-    return card;
-  }
-
   function viewport(padding = 0): Bounds {
     return { left: (-camera.x - padding) / camera.scale, top: (-camera.y - padding) / camera.scale,
       right: (width - camera.x + padding) / camera.scale, bottom: (height - camera.y + padding) / camera.scale };
@@ -238,7 +187,7 @@ export async function createRenderer(host: HTMLElement, actions: {
 
   function visit(bounds: Bounds, onNode: (node: TreeNode) => void) {
     for (const [y, row] of rows) {
-      if (y < bounds.top - 55 || y > bounds.bottom + 55) continue;
+      if (y < bounds.top - cardH / 2 - 16 || y > bounds.bottom + cardH / 2 + 16) continue;
       let low = 0;
       let high = row.length;
       while (low < high) {
@@ -267,14 +216,15 @@ export async function createRenderer(host: HTMLElement, actions: {
     const bounds = viewport(20);
     edges.clear();
     activeEdges.clear();
-    overview.clear();
-    const compact = camera.scale < 0.12;
+    const batched = camera.scale < 0.14;
+    overview.visible = batched;
+    world.visible = !batched;
+    const detailed = camera.scale >= 0.52;
+    const lifespan = camera.scale >= 0.3 && !detailed;
+    const branchControls = camera.scale >= 0.63;
     const visible = new Set<string>();
-    if (compact) {
-      visit(bounds, node => overview.rect(node.x - cardW / 2, node.y - cardH / 2,
-        Math.max(cardW, 0.8 / camera.scale), Math.max(cardH, 0.8 / camera.scale)));
-      overview.fill(accent);
-    } else {
+    if (batched) drawOverview(bounds);
+    else {
       for (const segment of segments) {
         if (!intersects(segment.bounds, bounds)) continue;
         const target = segment.members.includes(selected) ? activeEdges : edges;
@@ -292,12 +242,17 @@ export async function createRenderer(host: HTMLElement, actions: {
       }
       visit(bounds, node => {
         visible.add(node.id);
-        const style = [node.id === selected, node.id === focus, camera.scale >= 0.34,
-          camera.scale >= 0.63, Object.keys(collapsed[node.id] ?? {}).join(',')].join('|');
+        const active = node.id === selected;
+        const root = node.id === focus;
+        const collapsedFlags = collapsed[node.id] ?? {};
+        const style = [active, root, detailed, lifespan, branchControls,
+          Object.keys(collapsedFlags).join(',')].join('|');
         const current = views.get(node.id);
         if (current?.style === style) return;
         current?.container.destroy({ children: true });
-        const container = drawNode(node);
+        const container = drawPersonCard(node, {
+          active, root, detailed, lifespan, branchControls, collapsed: collapsedFlags,
+        });
         cards.addChild(container);
         views.set(node.id, { container, style });
       });
@@ -308,7 +263,89 @@ export async function createRenderer(host: HTMLElement, actions: {
         views.delete(id);
       }
     }
+    updateSelectedLabel();
     application.render();
+  }
+
+  function drawOverview(bounds: Bounds) {
+    // Retain a fitted overview while changing the camera. A complete snapshot
+    // can be transformed without rerasterizing thousands of subpixel labels.
+    if (overviewFrame?.coversTree && overviewFrame.selected === selected &&
+        overviewFrame.width === width && overviewFrame.height === height) {
+      const previous = overviewFrame.camera;
+      const factor = camera.scale / previous.scale;
+      if (factor >= 0.5 && factor <= 2) {
+        overview.scale.set(factor);
+        overview.position.set(camera.x - previous.x * factor, camera.y - previous.y * factor);
+        return;
+      }
+    }
+    overview.scale.set(1);
+    overview.position.set(0);
+    overviewSource.resize(width, height);
+    const context = overviewSource.context2D;
+    const { x, y, scale } = camera;
+    context.setTransform(resolution, 0, 0, resolution, 0, 0);
+    context.clearRect(0, 0, width, height);
+    const cardWidth = Math.max(0.8, cardW * scale);
+    const cardHeight = Math.max(0.8, cardH * scale);
+    const cssColor = (color: number) => `#${color.toString(16)}`;
+    context.fillStyle = cssColor(cardFill);
+    visit(bounds, node => {
+      context.fillRect(x + node.x * scale - cardWidth / 2, y + node.y * scale - cardHeight / 2, cardWidth, cardHeight);
+    });
+    if (selectedNode && inside(bounds, selectedNode.x, selectedNode.y)) {
+      context.fillStyle = cssColor(activeFill);
+      context.strokeStyle = cssColor(accent);
+      const left = x + selectedNode.x * scale - cardWidth / 2;
+      const top = y + selectedNode.y * scale - cardHeight / 2;
+      context.fillRect(left, top, cardWidth, cardHeight);
+      context.strokeRect(left, top, cardWidth, cardHeight);
+    }
+
+    context.setTransform(resolution * scale, 0, 0, resolution * scale, resolution * x, resolution * y);
+    context.fillStyle = '#202e25';
+    context.font = compactFont;
+    context.textAlign = 'center';
+    context.textBaseline = 'middle';
+    visit(bounds, node => {
+      let layout = overviewNames.get(node.name);
+      if (!layout) {
+        layout = compactName(node.name);
+        overviewNames.set(node.name, layout);
+      }
+      const { lines } = layout;
+      const top = node.y - (lines.length - 1) * compactLineHeight / 2;
+      for (const [index, line] of lines.entries()) {
+        context.fillText(line, node.x, top + index * compactLineHeight, compactNameWidth);
+      }
+    });
+    overviewSource.update();
+    const view = viewport();
+    const coversTree = Boolean(treeBounds && inside(view, treeBounds.left, treeBounds.top) &&
+      inside(view, treeBounds.right, treeBounds.bottom));
+    overviewFrame = { camera: { ...camera }, width, height, selected, coversTree };
+  }
+
+  function updateSelectedLabel() {
+    const node = selectedNode;
+    const view = viewport();
+    const show = node && camera.scale < 0.32 && width > 50 && height > 50 && inside(view, node.x, node.y);
+    if (!show) {
+      if (badge) badge.container.visible = false;
+      return;
+    }
+    const maxWidth = Math.min(310, width - 20);
+    if (!badge || badge.name !== node.name || badge.maxWidth !== maxWidth) {
+      badge?.container.destroy({ children: true });
+      badge = { ...selectedNameBadge(node.name, maxWidth), name: node.name, maxWidth };
+      labels.addChild(badge.container);
+    }
+    const x = camera.x + node.x * camera.scale;
+    const y = camera.y + (node.y + cardH / 2) * camera.scale;
+    badge.container.visible = true;
+    badge.container.position.set(clamp(x - badge.width / 2, 8, width - badge.width - 8),
+      clamp(y + 8, 8, height - 36));
   }
 
   function schedule() {
@@ -321,12 +358,8 @@ export async function createRenderer(host: HTMLElement, actions: {
     schedule();
   }
   function fit(duration = 250) {
-    if (!nodes.length) return;
-    const box = { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity };
-    for (const node of nodes) {
-      box.left = Math.min(box.left, node.x - cardW / 2); box.right = Math.max(box.right, node.x + cardW / 2);
-      box.top = Math.min(box.top, node.y - cardH / 2); box.bottom = Math.max(box.bottom, node.y + cardH / 2);
-    }
+    const box = treeBounds;
+    if (!box) return;
     const scale = clamp(Math.min((width - 52) / (box.right - box.left), (height - 122) / (box.bottom - box.top)), 0.00003, 1.15);
     setCamera({ scale, x: width / 2 - scale * (box.left + box.right) / 2,
       y: height / 2 - scale * (box.top + box.bottom) / 2 }, duration);
@@ -443,25 +476,40 @@ export async function createRenderer(host: HTMLElement, actions: {
         }
       }
       nodes = routed.nodes;
+      selectedNode = nodes.find(node => node.id === selected);
       focus = root;
       segments = routed.connectors;
       for (const { container } of views.values()) container.destroy({ children: true });
       views.clear();
+      overviewNames.clear();
+      overviewFrame = undefined;
       rows.clear();
+      const box = { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity };
       for (const node of nodes) {
+        box.left = Math.min(box.left, node.x - cardW / 2);
+        box.right = Math.max(box.right, node.x + cardW / 2);
+        box.top = Math.min(box.top, node.y - cardH / 2);
+        box.bottom = Math.max(box.bottom, node.y + cardH / 2);
         const row = rows.get(node.y) ?? [];
         row.push(node);
         rows.set(node.y, row);
       }
+      treeBounds = nodes.length ? box : undefined;
       for (const row of rows.values()) row.sort((a, b) => a.x - b.x);
       schedule();
     },
-    selection(id: string, flags: Branches) { selected = id; collapsed = flags; schedule(); },
+    selection(id: string, flags: Branches) {
+      selected = id;
+      selectedNode = nodes.find(node => node.id === id);
+      collapsed = flags;
+      schedule();
+    },
     destroy() {
       observer.disconnect();
       listener.abort();
       cancelAnimationFrame(requested);
       application.destroy({ removeView: true }, { children: true });
+      overviewTexture.destroy(true);
     },
   };
 }

@@ -3,7 +3,8 @@ export type Direction = 'up' | 'down';
 export type Branches = Record<string, Partial<Record<Direction, string[]>>>;
 export type PersonLabel = { id: string; name: string };
 export type TreeNode = PersonLabel & {
-  sex: string; birth: string; death: string; x: number; y: number; generation: number;
+  sex: string; birth: string; birthPlace: string; death: string; deathPlace: string; occupation: string;
+  x: number; y: number; generation: number;
   canUp: boolean; canDown: boolean; upFamilies: string[]; downFamilies: string[]; distance: number;
 };
 export type Union = { id: string; adults: number[]; children: number[]; marriage: string };
