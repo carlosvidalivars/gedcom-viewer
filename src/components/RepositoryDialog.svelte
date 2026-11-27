@@ -4,8 +4,8 @@
   import { credentialAccount } from '../lib/credentials';
   import type { Repo } from '../lib/github';
 
-  let { initial, hasToken, keychain, savedAccount, forget, busy, error, dismiss, connect, save }: {
-    initial: Repo; hasToken: boolean; keychain?: string; savedAccount?: string; forget: () => void;
+  let { initial, hasToken, tokenStoreLabel, savedAccount, forget, busy, error, dismiss, connect, save }: {
+    initial: Repo; hasToken: boolean; tokenStoreLabel?: string; savedAccount?: string; forget: () => void;
     busy: boolean; error: string; dismiss: () => void;
     connect: (repo: Repo, token: string, remember: boolean) => void; save: (repo: Repo) => void;
   } = $props();
@@ -36,14 +36,14 @@
       <label class="span-two">Autenticación<select aria-label="Autenticación" bind:value={draft.auth}><option value="token">Token personal (PAT)</option><option value="anonymous">Anónima · repositorio público</option></select></label>
       {#if draft.auth === 'token'}
         <label class="span-two">Token de acceso<input bind:value={token} type="password" autocomplete="off" placeholder={tokenAvailable ? 'Déjalo vacío para reutilizar el token' : 'Token con permiso Contents: read'} />
-          {#if !keychain}<small>El token se conserva en memoria durante esta sesión.</small>{/if}
+          {#if !tokenStoreLabel}<small>El token se conserva en memoria durante esta sesión.</small>{/if}
         </label>
         {#if remembered}
           <div class="span-two token-status">
-            <span>Token guardado · {keychain}</span>
+            <span>Token guardado · {tokenStoreLabel}</span>
             <button class="secondary-button" type="button" onclick={() => { token = ''; remember = false; forget(); }} disabled={busy}>Olvidar token</button>
           </div>
-        {:else if keychain}
+        {:else if tokenStoreLabel}
           <label class="check-label span-two"><input type="checkbox" bind:checked={remember} /> Recordar el token al sincronizar</label>
         {/if}
       {/if}

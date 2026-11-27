@@ -1,0 +1,402 @@
+import type { Layout, TreeNode, Union } from './types';
+
+export const bridgeHalfHeight = 8;
+export const laneSpacing = 14;
+const laneMargin = 20;
+const maxPairGap = 44;
+
+export type Point = { x: number; y: number };
+type Span = { left: number; right: number };
+export type Bounds = Span & { top: number; bottom: number };
+type Bridge = Span & { y: number; generation: number };
+export type MarriageCaption = { lines: string[]; width: number; height: number };
+export type MarriageLabel = Bounds & { lines: string[]; stemFrom?: number };
+
+export type Connector = {
+  members: string[]; paths: Point[][]; junction: Point; bounds: Bounds;
+  married: boolean; bridge?: Bridge; marriageLabel?: MarriageLabel;
+};
+
+type Port = { node: TreeNode; x: number; toward: number };
+type Lane = Span & { row: number; lane: number };
+type Bus = Lane & { origin: number; attachments: number[] };
+type ChildBus = Bus & { ports: Port[] };
+type CaptionLane = Lane & { caption: MarriageCaption };
+type Corridor = { adult: Bus[]; child: Bus[]; captions: CaptionLane[] };
+type Route = { union: Union; adults: Port[]; children: Port[]; bridge: boolean; caption?: MarriageCaption };
+type Column = { x: number; first: number; last: number };
+
+function span(points: readonly { x: number }[]): Span {
+  let left = Infinity;
+  let right = -Infinity;
+  for (const { x } of points) {
+    left = Math.min(left, x);
+    right = Math.max(right, x);
+  }
+  return { left, right };
+}
+
+function middle({ left, right }: Span) { return (left + right) / 2; }
+
+function pairKey([a, b]: number[]) {
+  return a < b ? `${a}:${b}` : `${b}:${a}`;
+}
+
+function register(ports: Port[], byNode: Map<TreeNode, Port[]>) {
+  for (const port of ports) {
+    const group = byNode.get(port.node) ?? [];
+    group.push(port);
+    byNode.set(port.node, group);
+  }
+}
+
+function spacePorts(byNode: Map<TreeNode, Port[]>, cardWidth: number) {
+  for (const ports of byNode.values()) {
+    if (ports.length < 2) continue;
+    ports.sort((a, b) => a.toward - b.toward);
+    const last = ports.length - 1;
+    const spacing = Math.min(laneSpacing, (cardWidth - 32) / last);
+    for (const [index, port] of ports.entries()) port.x += (index - last / 2) * spacing;
+  }
+}
+
+function assignLanes(buses: Lane[]) {
+  buses.sort((a, b) => a.left - b.left || a.right - b.right);
+  const byEnd = [...buses].sort((a, b) => a.right - b.right);
+  const free: number[] = [];
+  let ended = 0;
+  let lanes = 0;
+  for (const bus of buses) {
+    while (ended < byEnd.length && byEnd[ended].right + laneSpacing < bus.left) {
+      free.push(byEnd[ended++].lane);
+    }
+    bus.lane = free.pop() ?? lanes++;
+  }
+  return lanes;
+}
+
+function orderLanes(buses: Bus[], count: number) {
+  // Reordering complete lanes preserves the clearance guaranteed by interval coloring.
+  // Bound the pairwise work in unusually dense imported graphs.
+  if (count < 2 || count > 64 || buses.length > 256) return;
+  const costs = Array.from({ length: count }, () => Array<number>(count).fill(0));
+  const within = (bus: Bus, x: number) => x > bus.left && x < bus.right;
+  for (const a of buses) {
+    for (const b of buses) {
+      if (a.lane === b.lane || a.right <= b.left || b.right <= a.left) continue;
+      // Cost when a uses the lane farther from its attachment row.
+      costs[a.lane][b.lane] += Number(within(a, b.origin))
+        + a.attachments.filter(x => within(b, x)).length;
+    }
+  }
+  const order = Array.from({ length: count }, (_, index) => index);
+  for (let pass = 0; pass < count; pass++) {
+    let changed = false;
+    for (let i = 1; i < count; i++) {
+      const before = order[i - 1];
+      const after = order[i];
+      if (costs[before][after] < costs[after][before]) {
+        order[i - 1] = after;
+        order[i] = before;
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+  const rank = new Map(order.map((lane, index) => [lane, index]));
+  for (const bus of buses) bus.lane = rank.get(bus.lane)!;
+}
+
+function spaceTrunks(routes: Route[], cardWidth: number) {
+  const columns = new Map<number, Column[]>();
+  const positions = new Map<Route, number>();
+  // Bridge exits have little room to move, so reserve their columns first.
+  for (const bridge of [true, false]) {
+    for (const route of routes) {
+      if (route.bridge !== bridge) continue;
+      const { adults, children } = route;
+      const source = span(adults.length ? adults : children);
+      const center = middle(source);
+      if (!children.length && !route.caption) {
+        positions.set(route, center);
+        continue;
+      }
+      let first = Infinity;
+      let last = -Infinity;
+      for (const { node } of [...adults, ...children]) {
+        first = Math.min(first, node.generation);
+        last = Math.max(last, node.generation);
+      }
+      const space = source.right - source.left;
+      const maxShift = bridge ? (space - cardWidth) / 2 - 5 : Math.max(space / 2, cardWidth / 2 - 16);
+      function available(x: number) {
+        const bucket = Math.floor(x / laneSpacing);
+        for (let i = bucket - 1; i <= bucket + 1; i++) {
+          if (columns.get(i)?.some(other => first <= other.last && other.first <= last &&
+            Math.abs(x - other.x) < laneSpacing)) return false;
+        }
+        return true;
+      }
+      let x = center;
+      for (let step = laneSpacing; !available(x) && step <= maxShift; step += laneSpacing) {
+        if (available(center + step)) x = center + step;
+        else if (available(center - step)) x = center - step;
+      }
+      const bucket = Math.floor(x / laneSpacing);
+      const occupants = columns.get(bucket) ?? [];
+      occupants.push({ x, first, last });
+      columns.set(bucket, occupants);
+      positions.set(route, x);
+    }
+  }
+  return positions;
+}
+
+function separateCrossings(connectors: Connector[]) {
+  type Vertical = { x: number; top: number; bottom: number; family: Connector };
+  const bandHeight = 128;
+  const gap = 3;
+  const clearance = 8;
+  const bands = new Map<number, Vertical[]>();
+  for (const family of connectors) {
+    for (const [a, b] of family.paths) {
+      if (a.x !== b.x || a.y === b.y) continue;
+      const top = Math.min(a.y, b.y);
+      const bottom = Math.max(a.y, b.y);
+      const first = Math.floor(top / bandHeight);
+      const last = Math.floor(bottom / bandHeight);
+      // Very long irregular-generation trunks retain their original stroke.
+      if (last - first > 64) continue;
+      const vertical = { x: a.x, top, bottom, family };
+      for (let band = first; band <= last; band++) {
+        const entries = bands.get(band) ?? [];
+        entries.push(vertical);
+        bands.set(band, entries);
+      }
+    }
+  }
+  for (const entries of bands.values()) entries.sort((a, b) => a.x - b.x);
+
+  let checks = 0;
+  for (const family of connectors) {
+    const paths: Point[][] = [];
+    const junctions = new Map<number, number[]>();
+    for (const path of family.paths) for (const point of path) {
+      const points = junctions.get(point.y) ?? [];
+      points.push(point.x);
+      junctions.set(point.y, points);
+    }
+    for (const points of junctions.values()) points.sort((a, b) => a - b);
+    for (const path of family.paths) {
+      const [a, b] = path;
+      if (a.y !== b.y || Math.abs(a.x - b.x) <= 2 * clearance || checks >= 250_000) {
+        paths.push(path);
+        continue;
+      }
+      const left = Math.min(a.x, b.x);
+      const right = Math.max(a.x, b.x);
+      const entries = bands.get(Math.floor(a.y / bandHeight)) ?? [];
+      let low = 0;
+      let high = entries.length;
+      while (low < high) {
+        const mid = (low + high) >>> 1;
+        if (entries[mid].x <= left + clearance) low = mid + 1;
+        else high = mid;
+      }
+      const crossings: number[] = [];
+      for (let index = low; index < entries.length && entries[index].x < right - clearance && checks < 250_000; index++) {
+        checks++;
+        const vertical = entries[index];
+        if (vertical.top + clearance >= a.y || vertical.bottom - clearance <= a.y ||
+          Math.abs(vertical.x - family.junction.x) <= clearance ||
+          family.members.some(id => vertical.family.members.includes(id))) continue;
+        const points = junctions.get(a.y)!;
+        let first = 0;
+        let last = points.length;
+        while (first < last) {
+          const mid = (first + last) >>> 1;
+          if (points[mid] < vertical.x - clearance) first = mid + 1;
+          else last = mid;
+        }
+        if (first < points.length && points[first] <= vertical.x + clearance) continue;
+        if (crossings.length === 0 || vertical.x - crossings[crossings.length - 1] >= 2 * gap + 2) {
+          crossings.push(vertical.x);
+        }
+      }
+      if (!crossings.length) {
+        paths.push(path);
+        continue;
+      }
+      let start = left;
+      for (const x of crossings) {
+        paths.push([{ x: start, y: a.y }, { x: x - gap, y: a.y }]);
+        start = x + gap;
+      }
+      paths.push([{ x: start, y: a.y }, { x: right, y: a.y }]);
+    }
+    family.paths = paths;
+  }
+}
+
+export function routeUnions(layout: Layout, cardWidth: number, cardHeight: number,
+  captionFor?: (union: Union) => MarriageCaption | undefined) {
+  const bridgeOwners = new Map<string, Union>();
+  for (const union of layout.unions) {
+    if (union.adults.length !== 2) continue;
+    const key = pairKey(union.adults);
+    const owner = bridgeOwners.get(key);
+    if (!owner || (union.married && !owner.married)) bridgeOwners.set(key, union);
+  }
+
+  const adultPorts = new Map<TreeNode, Port[]>();
+  const childPorts = new Map<TreeNode, Port[]>();
+  const routes: Route[] = layout.unions.map(union => {
+    const adults = union.adults.map(i => layout.nodes[i]);
+    const children = union.children.map(i => layout.nodes[i]);
+    const gap = adults.length === 2 ? Math.abs(adults[0].x - adults[1].x) - cardWidth : -1;
+    const bridge = gap >= 0 && gap <= maxPairGap && adults[0].generation === adults[1].generation
+      && bridgeOwners.get(pairKey(union.adults)) === union;
+    const origin = middle(span(adults.length ? adults : children));
+    const destination = children.length ? middle(span(children)) : origin;
+    const from = adults.map(node => ({ node, x: node.x, toward: destination }));
+    const to = children.map(node => ({ node, x: node.x, toward: origin }));
+    if (!bridge) register(from, adultPorts);
+    register(to, childPorts);
+    const caption = union.married && adults.length > 1 ? captionFor?.(union) : undefined;
+    return { union, adults: from, children: to, bridge, caption };
+  });
+  spacePorts(adultPorts, cardWidth);
+  spacePorts(childPorts, cardWidth);
+  const trunks = spaceTrunks(routes, cardWidth);
+
+  const corridors = new Map<number, Corridor>();
+  function corridorAt(row: number) {
+    const corridor = corridors.get(row) ?? { adult: [], child: [], captions: [] };
+    corridors.set(row, corridor);
+    return corridor;
+  }
+
+  const planned = routes.map(route => {
+    const { adults, children, bridge, caption } = route;
+    const adultSpan = span(adults);
+    const x = trunks.get(route)!;
+    const row = adults.reduce((bottom, port) => Math.max(bottom, port.node.generation), -Infinity);
+    let parent: Bus | undefined;
+    if (adults.length && !bridge) {
+      parent = { left: Math.min(adultSpan.left, x), right: Math.max(adultSpan.right, x), row, lane: 0,
+        origin: x, attachments: adults.map(port => port.x) };
+      corridorAt(row).adult.push(parent);
+    }
+    let captionLane: CaptionLane | undefined;
+    if (caption) {
+      captionLane = { row, left: x - caption.width / 2, right: x + caption.width / 2, lane: 0, caption };
+      corridorAt(row).captions.push(captionLane);
+    }
+    const childRows = new Map<number, Port[]>();
+    for (const child of children) {
+      const row = child.node.generation - 1;
+      const ports = childRows.get(row) ?? [];
+      ports.push(child);
+      childRows.set(row, ports);
+    }
+    const branches: ChildBus[] = [];
+    for (const [row, ports] of childRows) {
+      const { left, right } = span(ports);
+      const bus = { left: Math.min(left, x), right: Math.max(right, x), row, lane: 0, ports,
+        origin: x, attachments: ports.map(port => port.x) };
+      branches.push(bus);
+      corridorAt(row).child.push(bus);
+    }
+    return { route, x, parent, branches, adultSpan, captionLane };
+  });
+
+  let firstRow = 0;
+  let lastRow = 0;
+  const baseY = new Map<number, number>();
+  for (const node of layout.nodes) {
+    firstRow = Math.min(firstRow, node.generation);
+    lastRow = Math.max(lastRow, node.generation);
+    baseY.set(node.generation, node.y);
+  }
+  const extra = new Map<number, number>();
+  const captionRows = new Map<number, { adultHeight: number; pitch: number }>();
+  for (const [row, corridor] of corridors) {
+    const adultLanes = assignLanes(corridor.adult);
+    const childLanes = assignLanes(corridor.child);
+    orderLanes(corridor.adult, adultLanes);
+    orderLanes(corridor.child, childLanes);
+    const captionLanes = assignLanes(corridor.captions);
+    const pitch = corridor.captions.reduce((height, lane) => Math.max(height, lane.caption.height + 8), 0);
+    if (captionLanes) captionRows.set(row, { adultHeight: adultLanes * laneSpacing, pitch });
+    const upper = baseY.get(row);
+    const lower = baseY.get(row + 1);
+    if (upper === undefined || lower === undefined) continue;
+    // Reserve separate lanes at each edge of the gap, with a full lane between the two sets.
+    const needed = 2 * laneMargin + (adultLanes + childLanes - 1) * laneSpacing
+      + (captionLanes ? captionLanes * pitch + laneSpacing : 0);
+    extra.set(row, Math.max(0, needed - (lower - upper - cardHeight)));
+  }
+
+  const offsets = new Map<number, number>([[0, 0]]);
+  for (let row = 1; row <= lastRow; row++) {
+    offsets.set(row, offsets.get(row - 1)! + (extra.get(row - 1) ?? 0));
+  }
+  for (let row = -1; row >= firstRow; row--) {
+    offsets.set(row, offsets.get(row + 1)! - (extra.get(row) ?? 0));
+  }
+  const rowY = (row: number) => baseY.get(row)! + offsets.get(row)!;
+  const nodes = layout.nodes.map(node => ({ ...node, y: rowY(node.generation) }));
+  const halfCard = cardHeight / 2;
+  const bendAt = (bus: Bus) => rowY(bus.row + 1) - halfCard - laneMargin - bus.lane * laneSpacing;
+  const connectors: Connector[] = planned.map(({ route, x, parent, branches, adultSpan, captionLane }) => {
+    const { adults, children, union } = route;
+    const bridge: Bridge | undefined = route.bridge ? {
+      left: adultSpan.left + cardWidth / 2, right: adultSpan.right - cardWidth / 2,
+      y: rowY(adults[0].node.generation), generation: adults[0].node.generation,
+    } : undefined;
+    const y = bridge ? bridge.y : parent
+      ? rowY(parent.row) + halfCard + laneMargin + parent.lane * laneSpacing
+      : branches.reduce((top, bus) => Math.min(top, bendAt(bus)), Infinity);
+    let marriageLabel: MarriageLabel | undefined;
+    if (captionLane) {
+      const { row, lane, left, right, caption } = captionLane;
+      const { adultHeight, pitch } = captionRows.get(row)!;
+      const top = rowY(row) + halfCard + laneMargin + adultHeight + lane * pitch;
+      marriageLabel = { left, right, top, bottom: top + caption.height, lines: caption.lines };
+    }
+    const paths: Point[][] = [];
+    if (parent) {
+      paths.push([{ x: parent.left, y }, { x: parent.right, y }]);
+      for (const adult of adults) {
+        paths.push([{ x: adult.x, y: rowY(adult.node.generation) + halfCard }, { x: adult.x, y }]);
+      }
+    }
+    let top = y;
+    let bottom = y;
+    for (const bus of branches) {
+      const bend = bendAt(bus);
+      top = Math.min(top, bend);
+      bottom = Math.max(bottom, bend);
+      paths.push([{ x: bus.left, y: bend }, { x: bus.right, y: bend }]);
+      for (const child of bus.ports) {
+        paths.push([{ x: child.x, y: bend }, { x: child.x, y: rowY(bus.row + 1) - halfCard }]);
+      }
+    }
+    if (marriageLabel && bottom < marriageLabel.top) marriageLabel.stemFrom = bottom;
+    if (top < bottom) paths.push([{ x, y: top }, { x, y: bottom }]);
+
+    const bounds = bridge
+      ? { left: bridge.left, top: y - bridgeHalfHeight, right: bridge.right, bottom: y + bridgeHalfHeight }
+      : { left: x, top: y, right: x, bottom: y };
+    for (const path of paths) for (const p of path) {
+      bounds.left = Math.min(bounds.left, p.x);
+      bounds.top = Math.min(bounds.top, p.y);
+      bounds.right = Math.max(bounds.right, p.x);
+      bounds.bottom = Math.max(bounds.bottom, p.y);
+    }
+    return { members: [...adults, ...children].map(port => port.node.id), paths,
+      junction: { x, y }, bounds, married: union.married && adults.length > 1, bridge, marriageLabel };
+  });
+  separateCrossings(connectors);
+  return { nodes, connectors };
+}

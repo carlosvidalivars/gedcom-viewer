@@ -1,3 +1,9 @@
+import type { PersonLabel } from './types';
+
+export function displayName({ name, nicknames }: Pick<PersonLabel, 'name' | 'nicknames'>) {
+  return nicknames?.length ? `${name} (${nicknames.join(', ')})` : name;
+}
+
 export const eventNames: Record<string, string> = {
   BIRT: 'Nacimiento', DEAT: 'Fallecimiento', BAPM: 'Bautismo', CHR: 'Bautismo',
   BURI: 'Entierro', CREM: 'Cremación', OCCU: 'Profesión', RESI: 'Residencia',
@@ -33,4 +39,15 @@ const gedcomDateWords: Record<string, string> = {
 export function cardDate(date: string) {
   if (!/^(?:[A-Z]{2,4} |\d)/.test(date) || /[@()]/.test(date)) return date;
   return date.replace(/\b[A-Z]{2,4}\b/g, word => gedcomDateWords[word] ?? word);
+}
+
+export function marriageLocality(place: string) {
+  const parts = place.split(',').map(part => part.trim()).filter(Boolean);
+  if (parts.length < 2) return parts[0] ?? '';
+  // Spanish records often prefix a venue to locality, province and country.
+  if (parts.length > 3 && /^(?:españa|spain)$/iu.test(parts.at(-1)!)) return parts.at(-3)!;
+  if (/^(?:parroquia|iglesia|capilla|catedral|ermita|basílica|registro civil|juzgado|ayuntamiento|chapel|church|cathedral|registry office)\b/iu.test(parts[0])) {
+    return parts[1];
+  }
+  return parts[0];
 }

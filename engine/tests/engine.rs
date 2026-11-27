@@ -71,7 +71,7 @@ fn preserves_events_and_resolves_individual_and_family_evidence() {
         details["families"][0]["sources"][0]["media"][0]["title"],
         "Documento original"
     );
-    let layout = json(&tree.layout("@I-R1@", "relatives", 2, "{}").unwrap());
+    let layout = json(&tree.layout("@I-R1@", "relatives", 2, "{}", true).unwrap());
     let person = &layout["nodes"][0];
     assert_eq!(person["birth"], "BET 1902 AND 1904");
     assert_eq!(person["birthPlace"], "Altea, España");
@@ -79,6 +79,91 @@ fn preserves_events_and_resolves_individual_and_family_evidence() {
     assert_eq!(person["deathPlace"], "Dénia, España");
     assert_eq!(person["occupation"], "Bibliotecaria\nInvestigadora");
     assert_eq!(json(&tree.stats())["warningCount"], 0);
+}
+
+#[test]
+fn preserves_structured_nicknames_in_every_person_projection_and_search() {
+    let input = r#"0 HEAD
+0 @I1@ INDI
+1 NAME Manuel /Serra Latorre/
+2 NICK El Cacho
+2 NICK El Cacho
+2 NICK
+1 NAME Manuel /Serra/
+2 NICK Càtxo
+3 CONT de Benissa
+1 NICK Manolo
+1 NOTE Conocido como un mote escrito solo en una nota.
+0 @I2@ INDI
+1 NAME María /Sarrió/
+0 @F1@ FAM
+1 HUSB @I1@
+1 WIFE @I2@
+0 TRLR
+"#;
+    let tree = Tree::parse(input.as_bytes()).ok().unwrap();
+    let expected = json(r#"["El Cacho","Càtxo de Benissa","Manolo"]"#);
+    for query in ["cacho", "catxo", "MANOLO", "manuel serra"] {
+        let results = json(&tree.search(query, 10));
+        assert_eq!(ids(&results), ["@I1@"]);
+        assert_eq!(results[0]["name"], "Manuel Serra Latorre");
+        assert_eq!(results[0]["nicknames"], expected);
+    }
+    assert!(ids(&json(&tree.search("escrito solo", 10))).is_empty());
+    let details = json(&tree.details("@I1@").unwrap());
+    assert_eq!(details["name"], "Manuel Serra Latorre");
+    assert_eq!(details["nicknames"], expected);
+    let spouse = json(&tree.details("@I2@").unwrap());
+    assert!(spouse.get("nicknames").is_none());
+    assert_eq!(spouse["families"][0]["adults"][0]["nicknames"], expected);
+    let layout = json(&tree.layout("@I1@", "relatives", 0, "{}", false).unwrap());
+    assert_eq!(layout["nodes"][0]["nicknames"], expected);
+    assert!(layout["nodes"][1].get("nicknames").is_none());
+    let path = json(&tree.kinship("@I2@", "@I1@").unwrap());
+    assert_eq!(path[1]["nicknames"], expected);
+}
+
+#[test]
+fn preserves_secondary_names_without_inferring_missing_surnames() {
+    let input = r#"0 HEAD
+0 @I1@ INDI
+1 NAME Maximina /Cerdà Bernabé/
+1 NAME Máxima //
+2 GIVN Máxima
+1 NAME   Máxima   //
+1 NAME Maximina /Cerdà Bernabé/
+1 NAME //
+1 NAME Maximina /Cerdá Bernabé/
+2 NICK Mina
+0 @I2@ INDI
+1 NAME Antonio /Vidal/
+0 @F1@ FAM
+1 HUSB @I2@
+1 WIFE @I1@
+0 TRLR
+"#;
+    let tree = Tree::parse(input.as_bytes()).ok().unwrap();
+    let expected = json(r#"["Máxima","Maximina Cerdá Bernabé"]"#);
+    let details = json(&tree.details("@I1@").unwrap());
+    assert_eq!(details["name"], "Maximina Cerdà Bernabé");
+    assert_eq!(details["alternateNames"], expected);
+    assert_eq!(details["nicknames"], json(r#"["Mina"]"#));
+    let other = json(&tree.details("@I2@").unwrap());
+    assert!(other.get("alternateNames").is_none());
+    assert_eq!(
+        other["families"][0]["adults"][0]["alternateNames"],
+        expected
+    );
+    for query in ["maxima", "MAXIMINA cerda", "mina"] {
+        let result = json(&tree.search(query, 10));
+        assert_eq!(ids(&result), ["@I1@"]);
+        assert_eq!(result[0]["alternateNames"], expected);
+    }
+    let layout = json(&tree.layout("@I1@", "relatives", 0, "{}", false).unwrap());
+    assert_eq!(layout["nodes"][0]["alternateNames"], expected);
+    assert!(layout["nodes"][1].get("alternateNames").is_none());
+    let kinship = json(&tree.kinship("@I2@", "@I1@").unwrap());
+    assert_eq!(kinship[1]["alternateNames"], expected);
 }
 
 #[test]
@@ -98,9 +183,9 @@ fn handles_bad_references_duplicates_and_utf16() {
 #[test]
 fn lays_out_ancestors_descendants_and_multiple_unions() {
     let tree = Tree::parse(DEMO).ok().unwrap();
-    let get = |id, mode, depth, flags| json(&tree.layout(id, mode, depth, flags).unwrap());
+    let get = |id, mode, depth, flags| json(&tree.layout(id, mode, depth, flags, true).unwrap());
     let ancestors = get("@I1@", "ancestors", 2, "{}");
-    assert_eq!(ancestors["nodes"].as_array().unwrap().len(), 7);
+    assert_eq!(ancestors["nodes"].as_array().unwrap().len(), 9);
     assert!(
         ancestors["nodes"]
             .as_array()
@@ -122,7 +207,8 @@ fn lays_out_ancestors_descendants_and_multiple_unions() {
     assert!(ids(&from_elena["nodes"]).contains(&"@I2@"));
     assert!(!ids(&from_elena["nodes"]).contains(&"@I15@"));
     let all = get("@I1@", "relatives", 64, "{}");
-    assert_eq!(ids(&all["nodes"]).len(), 15);
+    assert_eq!(ids(&all["nodes"]).len(), 14);
+    assert!(!ids(&all["nodes"]).contains(&"@I15@"));
     let ancestor = all["nodes"]
         .as_array()
         .unwrap()
@@ -143,16 +229,49 @@ fn lays_out_ancestors_descendants_and_multiple_unions() {
 fn layout_and_kinship_terminate_on_cycles_and_keep_disconnected_people_searchable() {
     let input = b"0 HEAD\n0 @I1@ INDI\n1 NAME A\n0 @I2@ INDI\n1 NAME B\n0 @I3@ INDI\n1 NAME C\n0 @F1@ FAM\n1 HUSB @I1@\n1 CHIL @I2@\n0 @F2@ FAM\n1 WIFE @I2@\n1 CHIL @I1@\n0 TRLR";
     let tree = Tree::parse(input).ok().unwrap();
-    let layout = json(&tree.layout("@I1@", "relatives", 64, "{}").unwrap());
+    let layout = json(&tree.layout("@I1@", "relatives", 0, "{}", true).unwrap());
     assert_eq!(ids(&layout["nodes"]).len(), 2);
     assert_eq!(ids(&json(&tree.search("C", 10))), ["@I3@"]);
     assert_eq!(json(&tree.kinship("@I1@", "@I3@").unwrap()), json("[]"));
 }
 
 #[test]
+fn all_generations_go_beyond_the_previous_depth_limit() {
+    let mut gedcom = String::from("0 HEAD\n");
+    for i in 0..=70 {
+        gedcom.push_str(&format!("0 @I{i}@ INDI\n1 NAME Persona {i}\n"));
+    }
+    for i in 0..70 {
+        let parent = i + 1;
+        gedcom.push_str(&format!(
+            "0 @F{i}@ FAM\n1 HUSB @I{parent}@\n1 CHIL @I{i}@\n"
+        ));
+    }
+    gedcom.push_str("0 TRLR\n");
+    let tree = Tree::parse(gedcom.as_bytes()).ok().unwrap();
+    let layout = |depth, collapsed| {
+        json(
+            &tree
+                .layout("@I0@", "ancestors", depth, collapsed, false)
+                .unwrap(),
+        )
+    };
+
+    let all = layout(0, "{}");
+    assert_eq!(ids(&all["nodes"]).len(), 71);
+    assert_eq!(all["nodes"][70]["generation"], -70);
+    assert_eq!(all["truncated"], false);
+    assert_eq!(ids(&layout(2, "{}")["nodes"]), ["@I0@", "@I1@", "@I2@"]);
+    assert_eq!(
+        ids(&layout(0, r#"{"@I1@":{"up":["@F1@"]}}"#)["nodes"]),
+        ["@I0@", "@I1@"]
+    );
+}
+
+#[test]
 fn deep_view_keeps_households_together_without_overlapping_cards() {
     let tree = Tree::parse(DEMO).ok().unwrap();
-    let view = json(&tree.layout("@I1@", "relatives", 10, "{}").unwrap());
+    let view = json(&tree.layout("@I1@", "relatives", 10, "{}", true).unwrap());
     let nodes = view["nodes"].as_array().unwrap();
     let unions = view["unions"].as_array().unwrap();
     let find_union = |id| unions.iter().find(|family| family["id"] == id).unwrap();
@@ -176,5 +295,446 @@ fn deep_view_keeps_households_together_without_overlapping_cards() {
             assert!(pair[1].1 - pair[0].1 >= 299.99);
         }
     }
+    let grandparents: Vec<_> = positions
+        .iter()
+        .filter(|p| p.0 == -2)
+        .map(|p| p.1)
+        .collect();
+    assert_eq!(grandparents.len(), 4);
+    assert!((grandparents[1] - grandparents[0] - 300.0).abs() < 0.01);
+    assert!((grandparents[3] - grandparents[2] - 300.0).abs() < 0.01);
+    assert!(grandparents[2] - grandparents[1] >= 355.99);
     assert_eq!(x(&nodes[0]), 0.0);
+}
+
+#[test]
+fn a_focal_person_with_two_partners_sits_between_them() {
+    let tree = Tree::parse(DEMO).ok().unwrap();
+    for mode in ["ancestors", "relatives", "descendants"] {
+        let view = json(&tree.layout("@I2@", mode, 10, "{}", true).unwrap());
+        let nodes = view["nodes"].as_array().unwrap();
+        let x = |id: &str| {
+            nodes.iter().find(|node| node["id"] == id).unwrap()["x"]
+                .as_f64()
+                .unwrap()
+        };
+        assert_eq!(x("@I2@"), 0.0);
+        assert!((x("@I1@").abs() - 300.0).abs() < 0.01);
+        assert!((x("@I14@").abs() - 300.0).abs() < 0.01);
+        assert!(x("@I1@") * x("@I14@") < 0.0);
+    }
+}
+
+#[test]
+fn dense_ancestry_keeps_each_pair_of_parents_close_to_their_child() {
+    let mut gedcom = String::from("0 HEAD\n");
+    for i in 0..31 {
+        gedcom.push_str(&format!("0 @I{i}@ INDI\n1 NAME Persona {i}\n"));
+    }
+    for child in 0..15 {
+        let father = child * 2 + 1;
+        let mother = father + 1;
+        gedcom.push_str(&format!(
+            "0 @F{child}@ FAM\n1 HUSB @I{father}@\n1 WIFE @I{mother}@\n1 CHIL @I{child}@\n"
+        ));
+    }
+    gedcom.push_str("0 TRLR\n");
+    let tree = Tree::parse(gedcom.as_bytes()).ok().unwrap();
+
+    for mode in ["ancestors", "relatives"] {
+        let view = json(&tree.layout("@I0@", mode, 0, "{}", false).unwrap());
+        let nodes = view["nodes"].as_array().unwrap();
+        let x = |person: usize| {
+            let id = format!("@I{person}@");
+            nodes.iter().find(|node| node["id"] == id).unwrap()["x"]
+                .as_f64()
+                .unwrap()
+        };
+        let mut oldest = Vec::new();
+        for child in 7..15 {
+            let father = x(child * 2 + 1);
+            let mother = x(child * 2 + 2);
+            let parent_midpoint = (father + mother) / 2.0;
+            assert!(
+                (parent_midpoint - x(child)).abs() < 180.0,
+                "{mode}, @I{child}@"
+            );
+            oldest.extend([father, mother]);
+        }
+        oldest.sort_by(f64::total_cmp);
+        assert!(oldest.windows(2).all(|pair| pair[1] - pair[0] >= 299.99));
+    }
+}
+
+#[test]
+fn parents_follow_the_left_to_right_order_of_their_children_in_a_couple() {
+    // An uneven pedigree with remarriages can pull both parental households toward
+    // one side and invert the two households if only connector length matters.
+    let families = [
+        (1, 2, Some(0)),
+        (3, 4, Some(1)),
+        (5, 6, Some(2)),
+        (7, 8, Some(3)),
+        (9, 10, Some(4)),
+        (11, 12, Some(5)),
+        (13, 14, Some(6)),
+        (15, 16, Some(9)),
+        (17, 18, Some(10)),
+        (19, 20, Some(12)),
+        (21, 22, Some(13)),
+        (23, 24, Some(14)),
+        (25, 26, Some(23)),
+        (27, 28, Some(24)),
+        (29, 30, Some(26)),
+        (31, 32, Some(27)),
+        (33, 34, Some(28)),
+        (35, 36, Some(29)),
+        (37, 38, Some(30)),
+        (39, 40, Some(31)),
+        (41, 42, Some(32)),
+        (43, 44, Some(33)),
+        (45, 46, Some(34)),
+        (11, 47, None),
+        (19, 48, None),
+    ];
+    let mut gedcom = String::from("0 HEAD\n");
+    for i in 0..=48 {
+        gedcom.push_str(&format!("0 @I{i}@ INDI\n1 NAME Persona {i}\n"));
+    }
+    for (i, (a, b, child)) in families.into_iter().enumerate() {
+        gedcom.push_str(&format!("0 @F{i}@ FAM\n1 HUSB @I{a}@\n1 WIFE @I{b}@\n"));
+        if let Some(child) = child {
+            gedcom.push_str(&format!("1 CHIL @I{child}@\n"));
+        }
+    }
+    gedcom.push_str("0 TRLR\n");
+    let tree = Tree::parse(gedcom.as_bytes()).ok().unwrap();
+
+    for mode in ["ancestors", "relatives"] {
+        let view = json(&tree.layout("@I0@", mode, 0, "{}", false).unwrap());
+        let nodes = view["nodes"].as_array().unwrap();
+        let x = |id: &str| {
+            nodes.iter().find(|node| node["id"] == id).unwrap()["x"]
+                .as_f64()
+                .unwrap()
+        };
+        assert!(x("@I3@") < x("@I4@"), "{mode}");
+        let left_parents = x("@I7@").max(x("@I8@"));
+        let right_parents = x("@I9@").min(x("@I10@"));
+        assert!(left_parents < right_parents, "{mode}");
+    }
+}
+
+#[test]
+fn a_marriage_record_marks_the_union_even_without_a_date() {
+    let input = b"0 HEAD\n0 @I1@ INDI\n1 NAME A\n0 @I2@ INDI\n1 NAME B\n0 @I3@ INDI\n1 NAME C\n0 @F1@ FAM\n1 HUSB @I1@\n1 WIFE @I2@\n1 MARR Y\n0 @F2@ FAM\n1 HUSB @I1@\n1 WIFE @I3@\n0 TRLR";
+    let tree = Tree::parse(input).ok().unwrap();
+    let view = json(&tree.layout("@I1@", "relatives", 2, "{}", true).unwrap());
+    let unions = view["unions"].as_array().unwrap();
+    assert_eq!(unions[0]["married"], true);
+    assert_eq!(unions[1]["married"], false);
+    for union in unions {
+        assert!(union.get("marriageDate").is_none());
+        assert!(union.get("marriagePlace").is_none());
+    }
+}
+
+#[test]
+fn projects_marriage_date_and_place_from_one_event() {
+    let input = b"0 HEAD\n0 @I1@ INDI\n1 NAME A\n0 @I2@ INDI\n1 NAME B\n0 @F1@ FAM\n1 HUSB @I1@\n1 WIFE @I2@\n1 MARR\n2 DATE 1900\n1 MARR\n2 DATE ABT 1901\n2 PLAC Altea, Alicante, Espana\n1 MARR\n2 DATE 1902\n2 PLAC Denia\n0 @F2@ FAM\n1 HUSB @I1@\n1 WIFE @I2@\n1 MARR\n2 PLAC Valencia\n0 @F3@ FAM\n1 HUSB @I1@\n1 WIFE @I2@\n1 MARR\n2 DATE BEF 1930\n0 TRLR";
+    let tree = Tree::parse(input).ok().unwrap();
+    for mode in ["ancestors", "relatives", "descendants"] {
+        let view = json(&tree.layout("@I1@", mode, 0, "{}", false).unwrap());
+        let unions = view["unions"].as_array().unwrap();
+        let family = |id| unions.iter().find(|union| union["id"] == id).unwrap();
+        assert_eq!(family("@F1@")["marriageDate"], "ABT 1901");
+        assert_eq!(family("@F1@")["marriagePlace"], "Altea, Alicante, Espana");
+        assert!(family("@F2@").get("marriageDate").is_none());
+        assert_eq!(family("@F2@")["marriagePlace"], "Valencia");
+        assert_eq!(family("@F3@")["marriageDate"], "BEF 1930");
+        assert!(family("@F3@").get("marriagePlace").is_none());
+    }
+}
+
+#[test]
+fn partners_remain_visible_at_the_depth_limit_and_when_children_are_collapsed() {
+    let tree = Tree::parse(DEMO).ok().unwrap();
+    let view = |mode, depth, flags| json(&tree.layout("@I1@", mode, depth, flags, false).unwrap());
+    for mode in ["ancestors", "descendants", "relatives"] {
+        let layout = view(mode, 1, "{}");
+        let people = ids(&layout["nodes"]);
+        assert!(people.contains(&"@I2@"), "{mode}");
+        assert!(!people.contains(&"@I13@"), "{mode}");
+        if mode != "ancestors" {
+            assert!(people.contains(&"@I12@"), "{mode}");
+        }
+    }
+
+    let layout = view("descendants", 0, r#"{"@I1@":{"down":["@F2@"]}}"#);
+    assert_eq!(ids(&layout["nodes"]), ["@I1@", "@I2@", "@I14@"]);
+    let couple = layout["unions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|family| family["id"] == "@F2@")
+        .unwrap();
+    let adults = couple["adults"].as_array().unwrap();
+    assert_eq!(adults.len(), 2);
+    assert!(adults.contains(&json("0")) && adults.contains(&json("1")));
+    assert_eq!(couple["children"], json("[]"));
+    assert_eq!(layout["nodes"][0]["canDown"], true);
+    assert_eq!(layout["nodes"][0]["downFamilies"], json("[]"));
+}
+
+#[test]
+fn projects_direct_portraits_in_priority_order() {
+    let input = r#"0 HEAD
+0 @I1@ INDI
+1 NAME Persona /Ejemplo/
+1 BIRT
+2 OBJE @M1@
+3 _PRIM Y
+1 OBJE @M1@
+1 OBJE @M2@
+2 _PRIM Y
+1 OBJE
+2 FILE retratos/inline.png
+1 OBJE @M3@
+1 SOUR @S1@
+0 @I2@ INDI
+1 NAME Solo /Fuentes/
+1 BIRT
+2 OBJE @M4@
+1 SOUR @S1@
+0 @F1@ FAM
+1 HUSB @I1@
+1 WIFE @I2@
+0 @M1@ OBJE
+1 FILE retratos/primera.JPG
+0 @M2@ OBJE
+1 FILE https://example.test/segunda.webp?width=100
+0 @M3@ OBJE
+1 FILE documentos/acta.pdf
+0 @M4@ OBJE
+1 FILE documentos/acta.jpg
+0 @S1@ SOUR
+1 TITL Documento
+1 OBJE @M4@
+0 TRLR
+"#;
+    let tree = Tree::parse(input.as_bytes()).ok().unwrap();
+    let view = json(&tree.layout("@I1@", "relatives", 2, "{}", true).unwrap());
+    assert_eq!(
+        view["nodes"][0]["portraits"],
+        json(
+            r#"["https://example.test/segunda.webp?width=100","retratos/primera.JPG","retratos/inline.png"]"#
+        )
+    );
+    assert!(view["nodes"][1].get("portraits").is_none());
+
+    let details = json(&tree.details("@I2@").unwrap());
+    assert_eq!(details["media"][0]["path"], "documentos/acta.jpg");
+    assert_eq!(
+        details["sources"][0]["media"][0]["path"],
+        "documentos/acta.jpg"
+    );
+}
+
+#[test]
+fn sibling_filter_hides_collateral_branches_but_keeps_children_and_partners() {
+    let input = r#"0 HEAD
+0 @I1@ INDI
+1 NAME Persona central
+0 @I2@ INDI
+1 NAME Hermana
+0 @I3@ INDI
+1 NAME Medio hermano
+0 @I4@ INDI
+1 NAME Padre
+0 @I5@ INDI
+1 NAME Madre
+0 @I6@ INDI
+1 NAME Otra pareja del padre
+0 @I7@ INDI
+1 NAME Pareja
+0 @I8@ INDI
+1 NAME Primera hija
+0 @I9@ INDI
+1 NAME Segundo hijo
+0 @I10@ INDI
+1 NAME Sobrina
+0 @F1@ FAM
+1 HUSB @I4@
+1 WIFE @I5@
+1 CHIL @I1@
+1 CHIL @I2@
+0 @F2@ FAM
+1 HUSB @I4@
+1 WIFE @I6@
+1 CHIL @I3@
+0 @F3@ FAM
+1 HUSB @I1@
+1 WIFE @I7@
+1 CHIL @I8@
+1 CHIL @I9@
+0 @F4@ FAM
+1 WIFE @I2@
+1 CHIL @I10@
+0 TRLR
+"#;
+    let tree = Tree::parse(input.as_bytes()).ok().unwrap();
+    let compact = json(&tree.layout("@I1@", "relatives", 10, "{}", false).unwrap());
+    let people = ids(&compact["nodes"]);
+    assert_eq!(people.len(), 7);
+    for visible in ["@I1@", "@I4@", "@I5@", "@I6@", "@I7@", "@I8@", "@I9@"] {
+        assert!(people.contains(&visible));
+    }
+    let father = compact["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["id"] == "@I4@")
+        .unwrap();
+    assert_eq!(father["canDown"], false);
+
+    let full = json(&tree.layout("@I1@", "relatives", 10, "{}", true).unwrap());
+    assert_eq!(ids(&full["nodes"]).len(), 10);
+}
+
+#[test]
+fn family_views_keep_descendants_partners_ancestry_outside_the_focal_branch() {
+    let people = [
+        "focus",
+        "father",
+        "mother",
+        "grandfather",
+        "grandmother",
+        "sibling",
+        "sibling_partner",
+        "niece",
+        "partner",
+        "partner_father",
+        "partner_mother",
+        "child",
+        "child_partner",
+        "child_partner_father",
+        "child_partner_mother",
+        "grandchild",
+        "other_partner",
+        "father_other_partner",
+        "unrelated_child",
+        "half_sibling",
+    ];
+    let families = [
+        ("parents", "father", "mother", vec!["focus", "sibling"]),
+        ("grandparents", "grandfather", "grandmother", vec!["father"]),
+        ("siblings", "sibling", "sibling_partner", vec!["niece"]),
+        ("focus_union", "focus", "partner", vec!["child"]),
+        (
+            "partner_parents",
+            "partner_father",
+            "partner_mother",
+            vec!["partner"],
+        ),
+        ("child_union", "child", "child_partner", vec!["grandchild"]),
+        (
+            "child_partner_parents",
+            "child_partner_father",
+            "child_partner_mother",
+            vec!["child_partner"],
+        ),
+        (
+            "child_partner_other_union",
+            "child_partner",
+            "other_partner",
+            vec!["unrelated_child"],
+        ),
+        (
+            "father_other_union",
+            "father",
+            "father_other_partner",
+            vec!["half_sibling"],
+        ),
+    ];
+    let mut gedcom = String::from("0 HEAD\n");
+    for person in people {
+        gedcom.push_str(&format!("0 @{person}@ INDI\n1 NAME {person}\n"));
+    }
+    for (id, a, b, children) in families {
+        gedcom.push_str(&format!("0 @{id}@ FAM\n1 HUSB @{a}@\n1 WIFE @{b}@\n"));
+        for child in children {
+            gedcom.push_str(&format!("1 CHIL @{child}@\n"));
+        }
+    }
+    gedcom.push_str("0 TRLR\n");
+    let tree = Tree::parse(gedcom.as_bytes()).ok().unwrap();
+
+    for (mode, siblings) in [
+        ("ancestors", false),
+        ("descendants", false),
+        ("relatives", false),
+        ("relatives", true),
+    ] {
+        let view = json(&tree.layout("@focus@", mode, 0, "{}", siblings).unwrap());
+        let visible = ids(&view["nodes"]);
+        let contains = |person: &str| visible.contains(&person);
+        assert!(
+            contains("@focus@") && contains("@partner@"),
+            "{mode}, siblings={siblings}"
+        );
+        for excluded in [
+            "@child_partner_father@",
+            "@child_partner_mother@",
+            "@unrelated_child@",
+        ] {
+            assert!(
+                !contains(excluded),
+                "{excluded} in {mode}, siblings={siblings}"
+            );
+        }
+        for in_law in ["@partner_father@", "@partner_mother@"] {
+            assert_eq!(contains(in_law), mode == "relatives", "{in_law} in {mode}");
+        }
+        for ancestor in ["@father@", "@mother@", "@grandfather@", "@grandmother@"] {
+            assert_eq!(
+                contains(ancestor),
+                mode != "descendants",
+                "{ancestor} in {mode}"
+            );
+        }
+        for descendant in ["@child@", "@child_partner@", "@grandchild@"] {
+            assert_eq!(
+                contains(descendant),
+                mode != "ancestors",
+                "{descendant} in {mode}"
+            );
+        }
+        for collateral in [
+            "@sibling@",
+            "@sibling_partner@",
+            "@niece@",
+            "@half_sibling@",
+        ] {
+            assert_eq!(
+                contains(collateral),
+                siblings,
+                "{collateral} in {mode}, siblings={siblings}"
+            );
+        }
+        for spouse in ["@partner@", "@child_partner@"] {
+            if let Some(node) = view["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|node| node["id"] == spouse)
+            {
+                assert_eq!(
+                    node["canUp"],
+                    spouse == "@partner@" && mode == "relatives",
+                    "{spouse} in {mode}"
+                );
+                assert_eq!(node["canDown"], false, "{spouse} in {mode}");
+            }
+        }
+    }
 }

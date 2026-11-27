@@ -1,4 +1,4 @@
-use crate::{Event, Evidence, Family, Media, Person, Source, Tree};
+use crate::{Attachment, Event, Evidence, Family, Media, MediaTarget, Person, Source, Tree};
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
@@ -91,16 +91,42 @@ fn push_unique<T: PartialEq>(values: &mut Vec<T>, value: T) {
     }
 }
 
-fn attachment(
-    line: Line<'_>,
-    children: &[Line<'_>],
-    ids: &mut Vec<String>,
-    inline: &mut Vec<Media>,
-) {
+fn nickname(first: &str, children: &[Line<'_>], level: usize, names: &mut Vec<String>) {
+    let value = continued(first, children, level)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if !value.is_empty() {
+        push_unique(names, value);
+    }
+}
+
+fn attachment(line: Line<'_>, children: &[Line<'_>], links: &mut Vec<Attachment>, portrait: bool) {
+    let primary = field(children, line.level + 1, "_PRIM").eq_ignore_ascii_case("Y");
     if line.value.starts_with('@') {
-        push_unique(ids, line.value.to_owned());
+        if let Some(existing) = links
+            .iter_mut()
+            .find(|item| matches!(&item.target, MediaTarget::Reference(id) if id == line.value))
+        {
+            existing.portrait |= portrait;
+            existing.primary |= portrait && primary;
+        } else {
+            links.push(Attachment {
+                target: MediaTarget::Reference(line.value.to_owned()),
+                portrait,
+                primary: portrait && primary,
+            });
+        }
     } else {
-        inline.extend(media(children, line.level + 1));
+        links.extend(
+            media(children, line.level + 1)
+                .into_iter()
+                .map(|item| Attachment {
+                    target: MediaTarget::Inline(item),
+                    portrait,
+                    primary: portrait && primary,
+                }),
+        );
     }
 }
 
@@ -134,12 +160,7 @@ fn evidence(line: Line<'_>, children: &[Line<'_>], target: &mut Evidence) {
         "SOUR" if !line.value.is_empty() => {
             push_unique(&mut target.source_ids, line.value.to_owned())
         }
-        "OBJE" => attachment(
-            line,
-            children,
-            &mut target.media_ids,
-            &mut target.inline_media,
-        ),
+        "OBJE" => attachment(line, children, &mut target.media, false),
         _ => {}
     }
 }
@@ -195,7 +216,6 @@ fn record(
                 ..Default::default()
             };
             let mut links = Links::default();
-            let mut aliases = String::new();
             for (line, children) in sections(lines, 1) {
                 match line.tag {
                     "NAME" => {
@@ -203,13 +223,20 @@ fn record(
                         let display = display.split_whitespace().collect::<Vec<_>>().join(" ");
                         if person.name.is_empty() {
                             person.name.clone_from(&display);
+                        } else if !display.is_empty() && display != person.name {
+                            push_unique(&mut person.alternate_names, display);
                         }
-                        aliases.push(' ');
-                        aliases.push_str(&display);
+                        for (detail, nested) in sections(children, 2) {
+                            if detail.tag == "NICK" {
+                                nickname(detail.value, nested, 3, &mut person.nicknames);
+                            }
+                        }
                     }
+                    "NICK" => nickname(line.value, children, 2, &mut person.nicknames),
                     "SEX" => person.sex = line.value.to_owned(),
                     "FAMC" => links.parents.push(line.value.to_owned()),
                     "FAMS" => links.unions.push(line.value.to_owned()),
+                    "OBJE" => attachment(line, children, &mut person.evidence.media, true),
                     tag if EVENTS.contains(&tag) => {
                         event_evidence(line, children, &mut person.events, &mut person.evidence);
                     }
@@ -219,7 +246,12 @@ fn record(
             if person.name.is_empty() {
                 person.name = "Nombre desconocido".into();
             }
-            person.search = normalize(&format!("{id} {}{aliases}", person.name));
+            person.search = normalize(&format!(
+                "{id} {} {} {}",
+                person.name,
+                person.alternate_names.join(" "),
+                person.nicknames.join(" ")
+            ));
             tree.person_index.insert(id.into(), tree.people.len());
             tree.people.push(person);
             people_links.push(links);
@@ -248,9 +280,7 @@ fn record(
             for (line, children) in sections(lines, 1) {
                 match line.tag {
                     "TITL" => source.title = continued(line.value, children, 2),
-                    "OBJE" => {
-                        attachment(line, children, &mut source.media, &mut source.inline_media)
-                    }
+                    "OBJE" => attachment(line, children, &mut source.media, false),
                     _ => {}
                 }
             }

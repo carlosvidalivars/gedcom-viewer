@@ -1,7 +1,7 @@
 <script lang="ts">
   import { ArrowDown, ArrowRight, ArrowUp, CalendarDays, Crosshair, Fingerprint, GitBranch, MapPin, X } from '@lucide/svelte';
   import Attachments from './Attachments.svelte';
-  import { eventNames, initials, life } from '../lib/format';
+  import { displayName, eventNames, initials, life } from '../lib/format';
   import type { RepositoryContext } from '../lib/github';
   import type { Details, Direction, Kinship, TreeNode } from '../lib/types';
 
@@ -21,7 +21,8 @@
   {#if details}
     <div class="profile">
       <div class:rose={details.sex === 'F'} class="avatar">{initials(details.name)}</div>
-      <h2>{details.name}</h2>
+      <h2>{displayName(details)}</h2>
+      {#if details.alternateNames?.length}<p class="profile-alternate-names">{details.alternateNames.join(' · ')}</p>{/if}
       {#if birth?.date || death?.date}<p class="profile-dates">{life(birth?.date ?? '', death?.date ?? '')}</p>{/if}
       <div class="profile-actions">
         <button class="focus-button" type="button" onclick={focus} disabled={details.id === root}><Crosshair size={16} /> {details.id === root ? 'Persona central' : 'Centrar aquí'}</button>
@@ -55,7 +56,7 @@
             {#if family.adults.length}
               <h4>{family.role === 'child' ? 'Progenitores' : 'Pareja'}</h4>
               {#each family.adults as person (person.id)}
-                <button class="relative" type="button" onclick={() => select(person.id)}><span>{person.name}</span><ArrowRight size={14} /></button>
+                <button class="relative" type="button" onclick={() => select(person.id)}><span>{displayName(person)}</span><ArrowRight size={14} /></button>
               {/each}
             {/if}
             {#each family.events as event}
@@ -64,7 +65,7 @@
             {#if family.children.length}
               <h4>{family.role === 'child' ? 'Hermanos' : 'Hijos'}</h4>
               {#each family.children as person (person.id)}
-                <button class="relative" type="button" onclick={() => select(person.id)}><span>{person.name}</span><ArrowRight size={14} /></button>
+                <button class="relative" type="button" onclick={() => select(person.id)}><span>{displayName(person)}</span><ArrowRight size={14} /></button>
               {/each}
             {/if}
             {#if family.notes.length || family.sources.length || family.media.length}
@@ -88,7 +89,7 @@
           {#if path.length}
             <ol class="kinship-steps">
               {#each path as step (step.id)}
-                <li><button class="relative" type="button" onclick={() => select(step.id)}><span>{step.name}</span><ArrowRight size={14} /></button><small>{step.relation}</small></li>
+                <li><button class="relative" type="button" onclick={() => select(step.id)}><span>{displayName(step)}</span><ArrowRight size={14} /></button><small>{step.relation}</small></li>
               {/each}
             </ol>
           {:else}<p class="quiet">No se encontró un vínculo familiar.</p>{/if}

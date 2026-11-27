@@ -110,7 +110,7 @@ export function isImage(path: string) {
 export function externalMedia(path: string) {
   try {
     const url = new URL(path);
-    return url.protocol === 'https:' ? url.href : undefined;
+    return url.protocol === 'https:' && !url.username && !url.password ? url.href : undefined;
   } catch { return undefined; }
 }
 

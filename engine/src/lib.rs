@@ -18,6 +18,8 @@ struct Event {
 struct Person {
     id: String,
     name: String,
+    nicknames: Vec<String>,
+    alternate_names: Vec<String>,
     search: String,
     sex: String,
     events: Vec<Event>,
@@ -39,8 +41,7 @@ struct Family {
 struct Evidence {
     notes: Vec<String>,
     source_ids: Vec<String>,
-    media_ids: Vec<String>,
-    inline_media: Vec<Media>,
+    media: Vec<Attachment>,
 }
 
 #[derive(Default, Clone, Serialize)]
@@ -49,11 +50,21 @@ struct Media {
     title: String,
 }
 
+enum MediaTarget {
+    Reference(String),
+    Inline(Media),
+}
+
+struct Attachment {
+    target: MediaTarget,
+    portrait: bool,
+    primary: bool,
+}
+
 #[derive(Default)]
 struct Source {
     title: String,
-    media: Vec<String>,
-    inline_media: Vec<Media>,
+    media: Vec<Attachment>,
 }
 
 #[derive(Default)]
@@ -70,9 +81,14 @@ pub struct Tree {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct PersonLabel<'a> {
     id: &'a str,
     name: &'a str,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    nicknames: &'a Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    alternate_names: &'a Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -111,9 +127,14 @@ struct EvidenceDetails<'a> {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct Details<'a> {
     id: &'a str,
     name: &'a str,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    nicknames: &'a Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    alternate_names: &'a Vec<String>,
     sex: &'a str,
     events: &'a [Event],
     #[serde(flatten)]
@@ -127,6 +148,8 @@ impl Tree {
         PersonLabel {
             id: &person.id,
             name: &person.name,
+            nicknames: &person.nicknames,
+            alternate_names: &person.alternate_names,
         }
     }
 
@@ -137,11 +160,46 @@ impl Tree {
             .ok_or_else(|| "La persona no figura en el árbol.".into())
     }
 
-    fn attachments<'a>(&'a self, ids: &[String], inline: &'a [Media]) -> Vec<&'a Media> {
-        inline
+    fn attached<'a>(&'a self, attachment: &'a Attachment) -> &'a [Media] {
+        match &attachment.target {
+            MediaTarget::Reference(id) => self.media.get(id).map_or(&[], Vec::as_slice),
+            MediaTarget::Inline(media) => std::slice::from_ref(media),
+        }
+    }
+
+    fn attachments<'a>(&'a self, links: &'a [Attachment]) -> Vec<&'a Media> {
+        links
             .iter()
-            .chain(ids.iter().filter_map(|id| self.media.get(id)).flatten())
+            .flat_map(|attachment| self.attached(attachment))
             .collect()
+    }
+
+    fn portraits<'a>(&'a self, person: &'a Person) -> Vec<&'a str> {
+        let links = &person.evidence.media;
+        let mut paths = Vec::new();
+        for primary in [true, false] {
+            for attachment in links
+                .iter()
+                .filter(|link| link.portrait && link.primary == primary)
+            {
+                for media in self.attached(attachment) {
+                    let path = media.path.as_str();
+                    let supported = path
+                        .split(['?', '#'])
+                        .next()
+                        .and_then(|name| name.rsplit_once('.'))
+                        .is_some_and(|(_, ext)| {
+                            ["jpg", "jpeg", "png", "gif", "webp", "avif"]
+                                .iter()
+                                .any(|allowed| ext.eq_ignore_ascii_case(allowed))
+                        });
+                    if supported && !paths.contains(&path) {
+                        paths.push(path);
+                    }
+                }
+            }
+        }
+        paths
     }
 
     fn evidence_details<'a>(&'a self, evidence: &'a Evidence) -> EvidenceDetails<'a> {
@@ -153,8 +211,7 @@ impl Tree {
                 SourceDetails {
                     id,
                     title: source.map_or(id, |s| s.title.as_str()),
-                    media: source
-                        .map_or_else(Vec::new, |s| self.attachments(&s.media, &s.inline_media)),
+                    media: source.map_or_else(Vec::new, |s| self.attachments(&s.media)),
                 }
             })
             .collect();
@@ -165,7 +222,7 @@ impl Tree {
                 .map(|note| self.notes.get(note).map_or(note.as_str(), String::as_str))
                 .collect(),
             sources,
-            media: self.attachments(&evidence.media_ids, &evidence.inline_media),
+            media: self.attachments(&evidence.media),
         }
     }
 
@@ -242,6 +299,8 @@ impl Tree {
         Ok(serde_json::to_string(&Details {
             id,
             name: &person.name,
+            nicknames: &person.nicknames,
+            alternate_names: &person.alternate_names,
             sex: &person.sex,
             events: &person.events,
             evidence: self.evidence_details(&person.evidence),
@@ -250,15 +309,24 @@ impl Tree {
         .unwrap())
     }
 
+    /// A depth of zero visits all generations within the view's node budget.
     pub fn layout(
         &self,
         id: &str,
         mode: &str,
         depth: usize,
         collapsed: &str,
+        show_siblings: bool,
     ) -> Result<String, String> {
         let collapsed = serde_json::from_str(collapsed).map_err(|_| "Estado de ramas inválido.")?;
-        graph::layout(self, self.lookup(id)?, mode, depth.clamp(1, 64), collapsed)
+        graph::layout(
+            self,
+            self.lookup(id)?,
+            mode,
+            depth,
+            collapsed,
+            show_siblings,
+        )
     }
 
     pub fn kinship(&self, from: &str, to: &str) -> Result<String, String> {

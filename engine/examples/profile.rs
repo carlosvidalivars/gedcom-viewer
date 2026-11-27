@@ -67,7 +67,9 @@ fn main() {
     let import = start.elapsed();
     let stats: Stats = serde_json::from_str(&tree.stats()).unwrap();
     let start = Instant::now();
-    let result = tree.layout(&stats.root, "relatives", 64, "{}").unwrap();
+    let result = tree
+        .layout(&stats.root, "relatives", 64, "{}", true)
+        .unwrap();
     let layout = start.elapsed();
     let graph: View = serde_json::from_str(&result).unwrap();
     let start = Instant::now();

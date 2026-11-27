@@ -1,13 +1,17 @@
 export type Mode = 'relatives' | 'ancestors' | 'descendants';
 export type Direction = 'up' | 'down';
 export type Branches = Record<string, Partial<Record<Direction, string[]>>>;
-export type PersonLabel = { id: string; name: string };
+export type PersonLabel = { id: string; name: string; nicknames?: string[]; alternateNames?: string[] };
 export type TreeNode = PersonLabel & {
   sex: string; birth: string; birthPlace: string; death: string; deathPlace: string; occupation: string;
+  portraits?: string[];
   x: number; y: number; generation: number;
   canUp: boolean; canDown: boolean; upFamilies: string[]; downFamilies: string[]; distance: number;
 };
-export type Union = { id: string; adults: number[]; children: number[]; marriage: string };
+export type Union = {
+  id: string; adults: number[]; children: number[]; married: boolean;
+  marriageDate?: string; marriagePlace?: string;
+};
 export type Layout = { nodes: TreeNode[]; unions: Union[]; truncated: boolean };
 export type Stats = { people: number; families: number; root: string; warnings: string[]; warningCount: number };
 export type Event = { kind: string; date: string; place: string; value: string };
@@ -26,7 +30,7 @@ export type Kinship = (PersonLabel & { relation: string })[];
 
 export interface Operations {
   load: { input: { bytes: ArrayBuffer }; output: Stats };
-  layout: { input: { id: string; mode: Mode; depth: number; collapsed: Branches }; output: Layout };
+  layout: { input: { id: string; mode: Mode; depth: number; collapsed: Branches; showSiblings: boolean }; output: Layout };
   search: { input: { query: string }; output: PersonLabel[] };
   details: { input: { id: string }; output: Details };
   kinship: { input: { from: string; to: string }; output: Kinship };
