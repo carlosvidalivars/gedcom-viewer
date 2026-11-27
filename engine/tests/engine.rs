@@ -229,8 +229,15 @@ fn lays_out_ancestors_descendants_and_multiple_unions() {
 fn layout_and_kinship_terminate_on_cycles_and_keep_disconnected_people_searchable() {
     let input = b"0 HEAD\n0 @I1@ INDI\n1 NAME A\n0 @I2@ INDI\n1 NAME B\n0 @I3@ INDI\n1 NAME C\n0 @F1@ FAM\n1 HUSB @I1@\n1 CHIL @I2@\n0 @F2@ FAM\n1 WIFE @I2@\n1 CHIL @I1@\n0 TRLR";
     let tree = Tree::parse(input).ok().unwrap();
-    let layout = json(&tree.layout("@I1@", "relatives", 0, "{}", true).unwrap());
-    assert_eq!(ids(&layout["nodes"]).len(), 2);
+    for (mode, siblings) in [
+        ("ancestors", false),
+        ("relatives", false),
+        ("relatives", true),
+    ] {
+        let layout = json(&tree.layout("@I1@", mode, 0, "{}", siblings).unwrap());
+        assert_eq!(ids(&layout["nodes"]).len(), 2);
+        assert_eq!(layout["truncated"], false);
+    }
     assert_eq!(ids(&json(&tree.search("C", 10))), ["@I3@"]);
     assert_eq!(json(&tree.kinship("@I1@", "@I3@").unwrap()), json("[]"));
 }
@@ -737,4 +744,155 @@ fn family_views_keep_descendants_partners_ancestry_outside_the_focal_branch() {
             }
         }
     }
+}
+
+fn shared_ancestry(right_parent: &str) -> Tree {
+    let mut input = String::from("0 HEAD\n");
+    for person in [
+        "focus",
+        "left",
+        "right",
+        "jose",
+        "juan",
+        "extra",
+        "father",
+        "mother",
+        "grandfather",
+        "sibling",
+    ] {
+        input.push_str(&format!("0 @{person}@ INDI\n1 NAME {person}\n"));
+    }
+    input.push_str(&format!(
+        "0 @parents@ FAM\n1 HUSB @left@\n1 WIFE @right@\n1 CHIL @focus@\n\
+         0 @left_branch@ FAM\n1 HUSB @jose@\n1 CHIL @left@\n\
+         0 @right_branch@ FAM\n1 HUSB @{right_parent}@\n1 CHIL @right@\n\
+         0 @extra_branch@ FAM\n1 HUSB @juan@\n1 CHIL @extra@\n\
+         0 @shared@ FAM\n1 HUSB @father@\n1 WIFE @mother@\n1 CHIL @jose@\n1 CHIL @juan@\n1 CHIL @sibling@\n1 MARR\n2 DATE 1850\n\
+         0 @older@ FAM\n1 HUSB @grandfather@\n1 CHIL @father@\n0 TRLR\n"
+    ));
+    Tree::parse(input.as_bytes()).ok().unwrap()
+}
+
+#[test]
+fn repeats_the_shared_household_and_its_ancestors_once_per_branch() {
+    let tree = shared_ancestry("juan");
+    for (mode, siblings) in [
+        ("ancestors", false),
+        ("relatives", false),
+        ("relatives", true),
+    ] {
+        let get = |flags: &str| json(&tree.layout("@focus@", mode, 0, flags, siblings).unwrap());
+        let view = get("{}");
+        let nodes = view["nodes"].as_array().unwrap();
+        let unions = view["unions"].as_array().unwrap();
+        let node_at = |slot: &Value| &nodes[slot.as_u64().unwrap() as usize];
+        let shared: Vec<_> = unions.iter().filter(|f| f["id"] == "@shared@").collect();
+        assert_eq!(shared.len(), 2);
+        let mut fathers = Vec::new();
+        for (union, child, other_child) in [
+            (shared[0], "@jose@", "@juan@"),
+            (shared[1], "@juan@", "@jose@"),
+        ] {
+            let children: Vec<_> = union["children"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(node_at)
+                .collect();
+            assert!(children.iter().any(|node| node["id"] == child));
+            assert!(children.iter().all(|node| node["id"] != other_child));
+            assert_eq!(union["marriageDate"], "1850");
+            let adults = union["adults"].as_array().unwrap();
+            assert_eq!(adults.len(), 2);
+            assert_eq!(node_at(&adults[0])["id"], "@father@");
+            assert_eq!(node_at(&adults[1])["id"], "@mother@");
+            fathers.push(node_at(&adults[0]));
+            let older = unions
+                .iter()
+                .find(|f| f["id"] == "@older@" && f["children"][0] == adults[0])
+                .unwrap();
+            assert_eq!(node_at(&older["adults"][0])["id"], "@grandfather@");
+        }
+        assert_ne!(fathers[0]["key"], fathers[1]["key"]);
+        assert!(
+            (fathers[0]["x"].as_f64().unwrap() - fathers[1]["x"].as_f64().unwrap()).abs() >= 300.0
+        );
+        let keys: std::collections::HashSet<_> = nodes
+            .iter()
+            .map(|node| node["key"].as_str().unwrap())
+            .collect();
+        assert_eq!(keys.len(), nodes.len());
+        assert_eq!(
+            nodes.iter().filter(|n| n["id"] == "@sibling@").count(),
+            usize::from(siblings)
+        );
+
+        let key = fathers[0]["key"].as_str().unwrap();
+        let flags = serde_json::json!({ (key): { "up": ["@older@"] } });
+        let folded = get(&flags.to_string());
+        let folded_nodes = folded["nodes"].as_array().unwrap();
+        assert_eq!(
+            folded_nodes
+                .iter()
+                .filter(|n| n["id"] == "@grandfather@")
+                .count(),
+            1
+        );
+        assert_eq!(
+            folded_nodes.iter().find(|n| n["key"] == key).unwrap()["upFamilies"],
+            json("[]")
+        );
+        assert!(folded_nodes.iter().any(|n| n["key"] == fathers[1]["key"]));
+        assert_eq!(get("{}"), view);
+    }
+}
+
+#[test]
+fn shared_ancestors_can_appear_at_different_generations() {
+    let tree = shared_ancestry("extra");
+    let get = |depth| {
+        json(
+            &tree
+                .layout("@focus@", "ancestors", depth, "{}", false)
+                .unwrap(),
+        )
+    };
+    let generations = |view: Value, id: &str| {
+        view["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|n| n["id"] == id)
+            .map(|n| n["generation"].as_i64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(generations(get(0), "@father@"), [-3, -4]);
+    assert_eq!(generations(get(0), "@grandfather@"), [-4, -5]);
+    assert_eq!(generations(get(3), "@father@"), [-3]);
+}
+
+#[test]
+fn descendant_links_keep_children_reached_at_different_depths() {
+    let mut input = String::from("0 HEAD\n");
+    for person in ["root", "left", "right", "parent", "child"] {
+        input.push_str(&format!("0 @{person}@ INDI\n1 NAME {person}\n"));
+    }
+    input.push_str(
+        "0 @siblings@ FAM\n1 HUSB @root@\n1 CHIL @left@\n1 CHIL @right@\n\
+         0 @short@ FAM\n1 HUSB @left@\n1 CHIL @child@\n\
+         0 @middle@ FAM\n1 HUSB @right@\n1 CHIL @parent@\n\
+         0 @long@ FAM\n1 HUSB @parent@\n1 CHIL @child@\n0 TRLR\n",
+    );
+    let tree = Tree::parse(input.as_bytes()).ok().unwrap();
+    let view = json(
+        &tree
+            .layout("@root@", "descendants", 0, "{}", false)
+            .unwrap(),
+    );
+    let unions = view["unions"].as_array().unwrap();
+    let short = unions.iter().find(|f| f["id"] == "@short@").unwrap();
+    let long = unions.iter().find(|f| f["id"] == "@long@").unwrap();
+    let child = short["children"][0].as_u64().unwrap() as usize;
+    assert_eq!(view["nodes"][child]["id"], "@child@");
+    assert_eq!(short["children"], long["children"]);
 }

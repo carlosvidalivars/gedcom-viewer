@@ -46,7 +46,7 @@ function fadeOut(t: number) { return 1 - easeInOut(clamp(t / 0.64, 0, 1)); }
 function fadeIn(t: number) { return easeInOut(clamp((t - 0.22) / 0.78, 0, 1)); }
 
 function nodePose(node: TreeNode, frame: FocusFrame): Pose {
-  const from = frame.scene.from.get(node.id);
+  const from = frame.scene.from.get(node.key);
   if (!from) return { x: node.x, y: node.y, alpha: frame.enterAlpha };
   const t = frame.mix;
   return { x: from.x + (node.x - from.x) * t, y: from.y + (node.y - from.y) * t,
@@ -151,8 +151,8 @@ function drawOverviewLinks(context: CanvasRenderingContext2D, segments: Connecto
 }
 
 export async function createRenderer(host: HTMLElement, actions: {
-  select: (id: string) => void;
-  branch: (id: string, direction: Direction) => void;
+  select: (node: TreeNode) => void;
+  branch: (key: string, direction: Direction) => void;
   zoom: (value: number) => void;
 }) {
   const application = new Application();
@@ -189,7 +189,7 @@ export async function createRenderer(host: HTMLElement, actions: {
   let overviewFrame: { camera: Camera; width: number; height: number; selected: string; coversTree: boolean } | undefined;
   let selected = '';
   let selectedNode: TreeNode | undefined;
-  let focus = '';
+  let focusKey = '';
   let collapsed: Branches = {};
   let camera: Camera = { x: 0, y: 0, scale: 1 };
   let width = 1;
@@ -293,14 +293,14 @@ export async function createRenderer(host: HTMLElement, actions: {
       connections.alpha = changing?.enterAlpha ?? 1;
       if (connections.alpha > 0) drawLinks(segments, bounds, selected, links, detailed);
       visitFrame(bounds, changing, (node, point, alpha) => {
-        visible.add(node.id);
-        const active = node.id === selected;
-        const root = node.id === focus;
-        const collapsedFlags = collapsed[node.id] ?? {};
+        visible.add(node.key);
+        const active = node.key === selected;
+        const root = node.key === focusKey;
+        const collapsedFlags = collapsed[node.key] ?? {};
         const portrait = showPortraits && node.portraits ? portraits.pick(node.portraits, visiblePortraits) : undefined;
         const style = [active, root, detailed, lifespan, branchControls, portrait?.uid,
           Object.keys(collapsedFlags).join(',')].join('|');
-        let current = views.get(node.id);
+        let current = views.get(node.key);
         if (current?.style !== style) {
           current?.container.destroy({ children: true });
           const container = drawPersonCard(node, {
@@ -308,7 +308,7 @@ export async function createRenderer(host: HTMLElement, actions: {
           });
           cards.addChild(container);
           current = { container, style };
-          views.set(node.id, current);
+          views.set(node.key, current);
         }
         current.container.position.set(point.x, point.y);
         current.container.alpha = alpha;
@@ -431,8 +431,8 @@ export async function createRenderer(host: HTMLElement, actions: {
     setCamera({ scale, x: x - (x - camera.x) * ratio, y: y - (y - camera.y) * ratio }, 0);
   }
 
-  function center(id: string, at?: number) {
-    const node = nodes.find(n => n.id === id);
+  function center(key: string, at?: number) {
+    const node = nodes.find(n => n.key === key);
     if (!node) return;
     const scale = Math.max(0.72, camera.scale);
     setCamera({ scale, x: width / 2 - node.x * scale, y: height / 2 - node.y * scale },
@@ -503,39 +503,66 @@ export async function createRenderer(host: HTMLElement, actions: {
     if (!pointers.delete(event.pointerId)) return;
     canvas.style.cursor = pointers.size ? 'grabbing' : 'grab';
     const found = !pointers.size && drag < 5 ? hit(point(event)) : undefined;
-    if (found?.direction) actions.branch(found.node.id, found.direction);
-    else if (found) actions.select(found.node.id);
+    if (found?.direction) actions.branch(found.node.key, found.direction);
+    else if (found) actions.select(found.node);
   }, options);
   canvas.addEventListener('pointercancel', event => {
     pointers.delete(event.pointerId);
     if (!pointers.size) canvas.style.cursor = 'grab';
   }, options);
 
-  function beginFocus(nextNodes: TreeNode[], root: string, now: number): FocusTransition {
+  function beginFocus(nextNodes: TreeNode[], now: number): FocusTransition {
     const current = focusFrame(now);
     const previous = new Map<string, { node: TreeNode; pose: Pose }>();
     if (current && current.exitAlpha > 0) {
       for (const { node, pose } of current.scene.leaving) {
-        previous.set(node.id, { node, pose: { ...pose, alpha: pose.alpha * current.exitAlpha } });
+        previous.set(node.key, { node, pose: { ...pose, alpha: pose.alpha * current.exitAlpha } });
       }
     }
     for (const node of nodes) {
-      previous.set(node.id, { node, pose: current ? nodePose(node, current) : { x: node.x, y: node.y, alpha: 1 } });
+      previous.set(node.key, { node, pose: current ? nodePose(node, current) : { x: node.x, y: node.y, alpha: 1 } });
     }
 
-    const next = new Map(nextNodes.map(node => [node.id, node]));
-    const shared = [root, focus].find(id => previous.has(id) && next.has(id))
-      ?? nextNodes.find(node => previous.has(node.id))?.id;
-    const source = shared === undefined ? undefined : previous.get(shared)?.pose;
-    const target = shared === undefined ? undefined : next.get(shared);
+    const matches = new Map<string, string>();
+    const used = new Set<string>();
+    function match(key: string, prior: string) {
+      matches.set(key, prior);
+      used.add(prior);
+    }
+
+    const root = nextNodes[0];
+    const clicked = previous.get(selected);
+    if (clicked?.node.id === root.id) match(root.key, clicked.node.key);
+    for (const node of nextNodes) {
+      if (!matches.has(node.key) && previous.has(node.key) && !used.has(node.key)) match(node.key, node.key);
+    }
+    const unmatched = new Map<string, string[]>();
+    for (const [key, { node }] of previous) {
+      if (used.has(key)) continue;
+      const keys = unmatched.get(node.id) ?? [];
+      keys.push(key);
+      unmatched.set(node.id, keys);
+    }
+    for (const node of nextNodes) {
+      if (matches.has(node.key)) continue;
+      const key = unmatched.get(node.id)?.pop();
+      if (key !== undefined) match(node.key, key);
+    }
+
+    const anchor = nextNodes.find(node => matches.get(node.key) === focusKey);
+    const target = matches.has(root.key) ? root : anchor ?? nextNodes.find(node => matches.has(node.key));
+    const source = target && previous.get(matches.get(target.key)!)?.pose;
     const offset = source && target ? { x: target.x - source.x, y: target.y - source.y } : { x: 0, y: 0 };
     const bounds = viewport(20);
+    const incoming = new Set(nextNodes.map(node => node.key));
     const from = new Map<string, Pose>();
     const leaving: FocusTransition['leaving'] = [];
-    for (const [id, { node, pose }] of previous) {
-      const shifted = { x: pose.x + offset.x, y: pose.y + offset.y, alpha: pose.alpha };
-      if (next.has(id)) from.set(id, shifted);
-      else if (pose.alpha > 0 && inside(bounds, pose.x, pose.y, cardW / 2)) leaving.push({ node, pose: shifted });
+    const shifted = (pose: Pose) => ({ x: pose.x + offset.x, y: pose.y + offset.y, alpha: pose.alpha });
+    for (const [key, prior] of matches) from.set(key, shifted(previous.get(prior)!.pose));
+    for (const [key, { node, pose }] of previous) {
+      if (!used.has(key) && !incoming.has(key) && pose.alpha > 0 && inside(bounds, pose.x, pose.y, cardW / 2)) {
+        leaving.push({ node, pose: shifted(pose) });
+      }
     }
     // Rebase the camera so the new focal person starts at the same screen position.
     camera.x -= offset.x * camera.scale;
@@ -579,15 +606,15 @@ export async function createRenderer(host: HTMLElement, actions: {
 
   return {
     fit, zoom, center,
-    scene(layout: Layout, root: string, view: 'fit' | 'focus' | 'keep' = 'fit') {
+    scene(layout: Layout, view: 'fit' | 'focus' | 'keep' = 'fit') {
       const routed = routeUnions(layout, cardW, cardH, marriageCaption);
       const now = performance.now();
       const hasPrevious = nodes.length > 0;
       if (view === 'keep') {
-        const node = nodes.find(node => node.id === selected);
+        const node = nodes.find(node => node.key === selected);
         const current = focusFrame(now);
         const before = node && current ? nodePose(node, current) : node;
-        const after = routed.nodes.find(node => node.id === selected);
+        const after = routed.nodes.find(node => node.key === selected);
         if (before && after && inside(viewport(), before.x, before.y)) {
           motion = undefined;
           camera.x += (before.x - after.x) * camera.scale;
@@ -595,10 +622,10 @@ export async function createRenderer(host: HTMLElement, actions: {
         }
       }
       transition = view === 'focus' && hasPrevious && !reducedMotion.matches
-        ? beginFocus(routed.nodes, root, now) : undefined;
+        ? beginFocus(routed.nodes, now) : undefined;
       nodes = routed.nodes;
-      selectedNode = nodes.find(node => node.id === selected);
-      focus = root;
+      selectedNode = nodes.find(node => node.key === selected);
+      focusKey = nodes[0]?.key ?? '';
       segments = routed.connectors;
       for (const { container } of views.values()) container.destroy({ children: true });
       views.clear();
@@ -624,7 +651,7 @@ export async function createRenderer(host: HTMLElement, actions: {
       }
       treeBounds = nodes.length ? box : undefined;
       for (const row of rows.values()) row.sort((a, b) => a.x - b.x);
-      if (view === 'focus') center(root, now);
+      if (view === 'focus') center(focusKey, now);
       if (view === 'fit') fit(hasPrevious ? 250 : 0);
       schedule();
     },
@@ -634,9 +661,9 @@ export async function createRenderer(host: HTMLElement, actions: {
       portraits.setSource(source);
       schedule();
     },
-    selection(id: string, flags: Branches) {
-      selected = id;
-      selectedNode = nodes.find(node => node.id === id);
+    selection(key: string, flags: Branches) {
+      selected = key;
+      selectedNode = nodes.find(node => node.key === key);
       collapsed = flags;
       schedule();
     },

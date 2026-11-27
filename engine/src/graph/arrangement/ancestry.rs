@@ -35,8 +35,7 @@ impl Contour {
     }
 }
 
-// Pack each older branch around its attachment to the child household. Shared
-// ancestors use one attachment for placement and keep every recorded link.
+// Pack each older branch around its attachment to the child household.
 pub(super) fn pack_ancestors(
     rows: &BTreeMap<i32, Vec<usize>>,
     blocks: &[Vec<usize>],

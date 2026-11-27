@@ -1,8 +1,11 @@
 mod arrangement;
+mod branches;
 
 use crate::Tree;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet, VecDeque};
+
+use branches::Branches;
 
 type Collapsed = HashMap<String, HashMap<String, Vec<String>>>;
 const MAX_NODES: usize = 12_000;
@@ -12,6 +15,7 @@ const ROW: f32 = 232.0;
 #[serde(rename_all = "camelCase")]
 struct Node<'a> {
     id: &'a str,
+    key: &'a str,
     name: &'a str,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     nicknames: &'a Vec<String>,
@@ -55,29 +59,6 @@ struct Layout<'a> {
     truncated: bool,
 }
 
-struct Placement {
-    generation: i32,
-    distance: usize,
-    slot: usize,
-    ascent: Option<usize>,
-    descent: Option<usize>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Direction {
-    Up,
-    Down,
-}
-
-impl Direction {
-    fn key(self) -> &'static str {
-        match self {
-            Self::Up => "up",
-            Self::Down => "down",
-        }
-    }
-}
-
 pub(crate) fn layout(
     tree: &Tree,
     root: usize,
@@ -92,174 +73,13 @@ pub(crate) fn layout(
         "relatives" => (true, true, show_siblings),
         _ => return Err("Vista genealógica desconocida.".into()),
     };
-    let direct_only = mode == "relatives" && !show_siblings;
-    let mut placements = HashMap::from([(
-        root,
-        Placement {
-            generation: 0,
-            distance: 0,
-            slot: 0,
-            ascent: up.then_some(0),
-            descent: down.then_some(0),
-        },
-    )]);
-    let suppressed: HashSet<_> = collapsed
-        .values()
-        .flat_map(|directions| directions.values().flatten().map(String::as_str))
-        .collect();
-    let mut order = vec![root];
-    let mut queue = VecDeque::from([(root, 0)]);
-    let mut owners = HashMap::new();
-    let mut shown = Vec::new();
-    let mut truncated = false;
-    while let Some((p, distance)) = queue.pop_front() {
-        let person = &tree.people[p];
-        let at = &placements[&p];
-        let generation = at.generation;
-        let ascend = at.ascent == Some(distance);
-        let descend = at.descent == Some(distance);
-        if depth != 0 && distance >= depth {
-            continue;
-        }
-        let links = [
-            (ascend, Direction::Up, &person.parents),
-            (descend, Direction::Down, &person.unions),
-        ];
-        for (enabled, direction, families) in links {
-            if !enabled {
-                continue;
-            }
-            for &f in families {
-                let family = &tree.families[f];
-                if suppressed.contains(family.id.as_str()) {
-                    continue;
-                }
-                match owners.get(&f) {
-                    None => shown.push(f),
-                    // A family previously reached from a child did not expand
-                    // its descendants. It may do so once reached from the focus's line.
-                    Some(&(_, Direction::Up)) if direct_only && direction == Direction::Down => {}
-                    Some(_) => continue,
-                }
-                owners.insert(f, (p, direction));
-                let parent_gen = if direction == Direction::Up {
-                    generation - 1
-                } else {
-                    generation
-                };
-                // Keep both sides of the focal couple in the family view.
-                // Partners reached farther down only appear beside their family.
-                let ancestor = direction == Direction::Up;
-                let focal_union = !ancestor && p == root && mode == "relatives";
-                let adults = family
-                    .adults
-                    .iter()
-                    .map(|&i| (i, parent_gen, ancestor || focal_union, ancestor && siblings));
-                let children = family
-                    .children
-                    .iter()
-                    .filter(|_| siblings || direction == Direction::Down)
-                    .map(|&i| (i, parent_gen + 1, false, down));
-                let next_distance = distance + 1;
-                for (i, g, ascend, descend) in adults.chain(children) {
-                    if let Some(existing) = placements.get_mut(&i) {
-                        let start_ascent = ascend && existing.ascent.is_none();
-                        let start_descent = descend && existing.descent.is_none();
-                        if start_ascent {
-                            existing.ascent = Some(next_distance);
-                        }
-                        if start_descent {
-                            existing.descent = Some(next_distance);
-                        }
-                        if start_ascent || start_descent {
-                            queue.push_back((i, next_distance));
-                        }
-                        continue;
-                    }
-                    if order.len() == MAX_NODES {
-                        truncated = true;
-                        continue;
-                    }
-                    placements.insert(
-                        i,
-                        Placement {
-                            generation: g,
-                            distance: next_distance,
-                            slot: order.len(),
-                            ascent: ascend.then_some(next_distance),
-                            descent: descend.then_some(next_distance),
-                        },
-                    );
-                    order.push(i);
-                    if ascend || descend {
-                        queue.push_back((i, next_distance));
-                    }
-                }
-            }
-        }
-    }
-
-    // Complete couples after laying out the requested branches. Newly added
-    // partners can have other unions, but do not open their own branches.
-    let mut partner_unions = HashSet::new();
-    let mut index = 0;
-    while let Some(&p) = order.get(index) {
-        index += 1;
-        let Placement {
-            generation,
-            distance,
-            ..
-        } = placements[&p];
-        for &f in &tree.people[p].unions {
-            let family = &tree.families[f];
-            if family.adults.len() < 2 || !partner_unions.insert(f) {
-                continue;
-            }
-            if !owners.contains_key(&f) {
-                shown.push(f);
-            }
-            for &adult in &family.adults {
-                if placements.contains_key(&adult) {
-                    continue;
-                }
-                if order.len() == MAX_NODES {
-                    truncated = true;
-                    break;
-                }
-                placements.insert(
-                    adult,
-                    Placement {
-                        generation,
-                        distance,
-                        slot: order.len(),
-                        ascent: None,
-                        descent: None,
-                    },
-                );
-                order.push(adult);
-            }
-        }
-    }
-
-    let unions: Vec<_> = shown
+    let branches = Branches::build(tree, root, up, down, siblings, depth, &collapsed);
+    let unions: Vec<_> = branches
+        .unions
         .iter()
-        .filter_map(|&f| {
-            let family = &tree.families[f];
-            let collect = |members: &[usize]| {
-                members
-                    .iter()
-                    .filter_map(|p| placements.get(p).map(|p| p.slot))
-                    .collect::<Vec<_>>()
-            };
-            let adults = collect(&family.adults);
-            let children = if owners.contains_key(&f) {
-                collect(&family.children)
-            } else {
-                Vec::new()
-            };
-            if adults.len() + children.len() < 2 {
-                return None;
-            }
+        .filter(|union| union.adults.len() + union.children.len() >= 2)
+        .map(|union| {
+            let family = &tree.families[union.family];
             // Keep date and place from the same event, preferring the first
             // record with the most complete marriage details.
             let marriage = family
@@ -269,10 +89,10 @@ pub(crate) fn layout(
                 .min_by_key(|event| {
                     usize::from(event.date.is_empty()) + usize::from(event.place.is_empty())
                 });
-            Some(Union {
+            Union {
                 id: &family.id,
-                adults,
-                children,
+                adults: union.adults.clone(),
+                children: union.children.clone(),
                 married: marriage.is_some(),
                 marriage_date: marriage
                     .map(|event| event.date.as_str())
@@ -280,17 +100,18 @@ pub(crate) fn layout(
                 marriage_place: marriage
                     .map(|event| event.place.as_str())
                     .filter(|place| !place.is_empty()),
-            })
+            }
         })
         .collect();
-    let generations: Vec<_> = order.iter().map(|p| placements[p].generation).collect();
+    let generations: Vec<_> = branches.nodes.iter().map(|node| node.generation).collect();
     let x = arrangement::positions(&generations, &unions, up && !siblings);
     let offset = x[0];
-    let nodes = order
+    let nodes = branches
+        .nodes
         .iter()
-        .map(|&i| {
-            let p = &tree.people[i];
-            let at = &placements[&i];
+        .enumerate()
+        .map(|(slot, at)| {
+            let p = &tree.people[at.person];
             let event = |kind| p.events.iter().find(|event| event.kind == kind);
             let birth = event("BIRT");
             let death = event("DEAT");
@@ -298,41 +119,15 @@ pub(crate) fn layout(
                 .events
                 .iter()
                 .find(|event| event.kind == "OCCU" && !event.value.is_empty());
-            let branch = |direction: Direction, enabled: bool, families: &[usize]| {
-                if !enabled {
-                    return (false, Vec::new());
-                }
-                let toggled = collapsed
-                    .get(&p.id)
-                    .is_some_and(|flags| flags.contains_key(direction.key()));
-                let mut open = Vec::new();
-                let mut available = toggled;
-                for &f in families {
-                    if direction == Direction::Down && tree.families[f].children.is_empty() {
-                        continue;
-                    }
-                    match owners.get(&f) {
-                        Some(&owner) if owner == (i, direction) => {
-                            open.push(tree.families[f].id.as_str())
-                        }
-                        Some(&(_, Direction::Up))
-                            if direct_only && direction == Direction::Down =>
-                        {
-                            available = true;
-                        }
-                        None if !suppressed.contains(tree.families[f].id.as_str()) => {
-                            available = true;
-                        }
-                        _ => {}
-                    }
-                }
-                (available || !open.is_empty(), open)
+            let family_ids = |families: &[usize]| {
+                families
+                    .iter()
+                    .map(|&f| tree.families[f].id.as_str())
+                    .collect()
             };
-            let (can_up, up_families) = branch(Direction::Up, at.ascent.is_some(), &p.parents);
-            let (can_down, down_families) =
-                branch(Direction::Down, at.descent.is_some(), &p.unions);
             Node {
                 id: &p.id,
+                key: &at.key,
                 name: &p.name,
                 nicknames: &p.nicknames,
                 alternate_names: &p.alternate_names,
@@ -344,12 +139,12 @@ pub(crate) fn layout(
                 occupation: occupation.map_or("", |event| event.value.as_str()),
                 portraits: tree.portraits(p),
                 generation: at.generation,
-                x: x[at.slot] - offset,
+                x: x[slot] - offset,
                 y: ROW * at.generation as f32,
-                can_up,
-                can_down,
-                up_families,
-                down_families,
+                can_up: at.can_up,
+                can_down: at.can_down,
+                up_families: family_ids(&at.up_families),
+                down_families: family_ids(&at.down_families),
                 distance: at.distance,
             }
         })
@@ -357,7 +152,7 @@ pub(crate) fn layout(
     Ok(serde_json::to_string(&Layout {
         nodes,
         unions,
-        truncated,
+        truncated: branches.truncated,
     })
     .unwrap())
 }

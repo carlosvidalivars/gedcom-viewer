@@ -11,7 +11,7 @@
   import type { Repo, RepositoryContext, Snapshot } from './lib/github';
   import { portraitSource } from './lib/photo-source';
   import type { createRenderer } from './lib/renderer';
-  import type { Branches, Details, Direction, Kinship, Layout, Mode, PersonLabel, Stats } from './lib/types';
+  import type { Branches, Details, Direction, Kinship, Layout, Mode, PersonLabel, Stats, TreeNode } from './lib/types';
 
   let engine: ReturnType<typeof connectEngine>;
   let renderer: Awaited<ReturnType<typeof createRenderer>> | undefined;
@@ -24,6 +24,7 @@
   let path = $state<Kinship>();
   let focus = $state('');
   let selection = $state('');
+  let selectionKey = $state<string>();
   const initialMode: Mode = 'relatives';
   const allGenerations = 0;
   let mode = $state<Mode>(initialMode);
@@ -63,7 +64,8 @@
   let searchRequest = 0;
   let mounted = false;
   let lastTreeClick = '';
-  const selectedNode = $derived(layout?.nodes.find(node => node.id === selection));
+  const selectedNode = $derived(layout?.nodes.find(node => node.key === selectionKey && node.id === selection)
+    ?? layout?.nodes.find(node => node.id === selection));
   const modes = [{ value: 'ancestors', label: 'Ascendientes', icon: ArrowUp },
     { value: 'relatives', label: 'Familiares', icon: GitBranch },
     { value: 'descendants', label: 'Descendientes', icon: ArrowDown }] as const;
@@ -84,8 +86,8 @@
       renderer = result;
       renderer.photoSource(portraitSource(context, photoFiles));
       if (layout) {
-        renderer.scene(layout, focus);
-        renderer.selection(selection, branches);
+        renderer.scene(layout);
+        renderer.selection(selectedNode?.key ?? '', branches);
       }
     }).catch(e => { if (mounted) graphicsError = 'No se pudo iniciar el lienzo gráfico. Puedes consultar el árbol mediante la búsqueda y la ficha. ' + describe(e); });
     void start();
@@ -200,39 +202,40 @@
       const next = await engine.request('layout', { id: central, mode, depth, collapsed: $state.snapshot(branches), showSiblings });
       if (ticket !== layoutRequest || loaded !== generation) return;
       layout = next;
-      renderer?.scene(next, central, camera);
-      renderer?.selection(selection, branches);
+      renderer?.scene(next, camera);
+      renderer?.selection(selectedNode?.key ?? '', branches);
     } catch (e) { if (ticket === layoutRequest && loaded === generation) error = describe(e); }
   }
 
-  async function select(id: string, pan = false, refocusIfHidden = false) {
+  async function select(id: string, pan = false, refocusIfHidden = false, key?: string) {
     lastTreeClick = '';
     const ticket = ++selectionRequest;
     const loaded = generation;
     selection = id;
+    selectionKey = key;
     path = undefined;
     panel = true;
-    renderer?.selection(id, branches);
-    if (refocusIfHidden && layout && !layout.nodes.some(node => node.id === id)) {
+    renderer?.selection(selectedNode?.key ?? '', branches);
+    if (refocusIfHidden && layout && !selectedNode) {
       focus = id;
       branches = {};
       void updateLayout('focus');
-    } else if (pan) renderer?.center(id);
+    } else if (pan && selectedNode) renderer?.center(selectedNode.key);
     try {
       const next = await engine.request('details', { id });
       if (ticket === selectionRequest && loaded === generation) details = next;
     } catch (e) { if (ticket === selectionRequest && loaded === generation) error = describe(e); }
   }
 
-  function selectFromTree(id: string) {
+  function selectFromTree(node: TreeNode) {
     if (busy) return;
-    if (lastTreeClick === id && selection === id) {
+    if (lastTreeClick === node.key && selectionKey === node.key) {
       panel = true;
       refocus();
       return;
     }
-    void select(id);
-    lastTreeClick = id;
+    void select(node.id, false, false, node.key);
+    lastTreeClick = node.key;
   }
 
   function refocus() {
@@ -247,11 +250,11 @@
     void updateLayout('focus');
   }
 
-  function toggleBranch(id: string, direction: Direction) {
+  function toggleBranch(key: string, direction: Direction) {
     if (busy) return;
     lastTreeClick = '';
-    const previous = { ...branches[id] };
-    const node = layout?.nodes.find(node => node.id === id);
+    const previous = { ...branches[key] };
+    const node = layout?.nodes.find(node => node.key === key);
     if (!node) return;
     if (previous[direction]) {
       delete previous[direction];
@@ -266,8 +269,8 @@
       }
       previous[direction] = families;
     }
-    const { [id]: _, ...rest } = branches;
-    branches = Object.keys(previous).length ? { ...rest, [id]: previous } : rest;
+    const { [key]: _, ...rest } = branches;
+    branches = Object.keys(previous).length ? { ...rest, [key]: previous } : rest;
     void updateLayout();
   }
 
@@ -528,7 +531,7 @@
           </div>
         {/if}
 
-        {#if layout?.truncated}<div class="tree-warning">La vista alcanzó 12.000 personas. Reduce los niveles o cambia la persona central.</div>{/if}
+        {#if layout?.truncated}<div class="tree-warning">La vista alcanzó 12.000 tarjetas. Reduce los niveles o cambia la persona central.</div>{/if}
         {#if !panel && stats}<button class="show-panel secondary-button" type="button" onclick={() => { panel = true; }}>Mostrar ficha</button>{/if}
 
         <div class="tree-bottom">
@@ -546,8 +549,8 @@
 
       {#if panel}
         {#key (details?.id ?? '') + ':' + (context?.commit ?? '') + ':' + Boolean(context?.token)}
-          <PersonPanel {details} root={focus} node={selectedNode} flags={(Object.keys(branches[selection] ?? {}) as Direction[])} {context} {path}
-            select={(id) => void select(id, true, true)} focus={refocus} branch={(direction) => toggleBranch(selection, direction)} {calculate} close={() => { panel = false; }} />
+          <PersonPanel {details} root={focus} node={selectedNode} flags={(Object.keys(branches[selectedNode?.key ?? ''] ?? {}) as Direction[])} {context} {path}
+            select={(id) => void select(id, true, true)} focus={refocus} branch={(direction) => { if (selectedNode) toggleBranch(selectedNode.key, direction); }} {calculate} close={() => { panel = false; }} />
         {/key}
       {/if}
     </div>

@@ -394,7 +394,7 @@ export function routeUnions(layout: Layout, cardWidth: number, cardHeight: numbe
       bounds.right = Math.max(bounds.right, p.x);
       bounds.bottom = Math.max(bounds.bottom, p.y);
     }
-    return { members: [...adults, ...children].map(port => port.node.id), paths,
+    return { members: [...adults, ...children].map(port => port.node.key), paths,
       junction: { x, y }, bounds, married: union.married && adults.length > 1, bridge, marriageLabel };
   });
   separateCrossings(connectors);
