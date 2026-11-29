@@ -1,4 +1,5 @@
 mod arrangement;
+mod birth_order;
 mod branches;
 
 use crate::Tree;
@@ -80,6 +81,22 @@ pub(crate) fn layout(
         .filter(|union| union.adults.len() + union.children.len() >= 2)
         .map(|union| {
             let family = &tree.families[union.family];
+            let mut children = union.children.clone();
+            if children.len() > 1 {
+                let source_order: HashMap<_, _> = family
+                    .children
+                    .iter()
+                    .enumerate()
+                    .map(|(index, &person)| (person, index))
+                    .collect();
+                children.sort_by_cached_key(|&slot| {
+                    let person = branches.nodes[slot].person;
+                    (
+                        birth_order::key(&tree.people[person]),
+                        source_order[&person],
+                    )
+                });
+            }
             // Keep date and place from the same event, preferring the first
             // record with the most complete marriage details.
             let marriage = family
@@ -92,7 +109,7 @@ pub(crate) fn layout(
             Union {
                 id: &family.id,
                 adults: union.adults.clone(),
-                children: union.children.clone(),
+                children,
                 married: marriage.is_some(),
                 marriage_date: marriage
                     .map(|event| event.date.as_str())

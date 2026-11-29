@@ -926,3 +926,97 @@ fn adjacent_married_cards_share_a_narrow_gap_in_every_view() {
         }
     }
 }
+
+#[test]
+fn siblings_follow_birth_order_even_with_their_own_households() {
+    let mut input = String::from("0 HEAD\n");
+    for (person, birth) in [
+        ("younger", "19 MAR 1970"),
+        ("father", ""),
+        ("youngest", "ABT 1972"),
+        ("unknown_a", ""),
+        ("mother", ""),
+        ("middle", "2 MAR 1970"),
+        ("oldest", "JAN 1970"),
+        ("unknown_b", ""),
+        ("partner_one", ""),
+        ("partner_two", ""),
+        ("older_branch_first", "2005"),
+        ("older_branch_second", "2010"),
+        ("younger_branch_first", "1995"),
+        ("younger_branch_second", "2000"),
+    ] {
+        input.push_str(&format!("0 @{person}@ INDI\n1 NAME {person}\n"));
+        if !birth.is_empty() {
+            input.push_str(&format!("1 BIRT\n2 DATE {birth}\n"));
+        }
+    }
+    input.push_str(
+        "0 @siblings@ FAM\n1 HUSB @father@\n1 WIFE @mother@\n1 MARR Y\n\
+         1 CHIL @unknown_b@\n1 CHIL @younger@\n1 CHIL @youngest@\n1 CHIL @middle@\n\
+         1 CHIL @oldest@\n1 CHIL @unknown_a@\n\
+         0 @first@ FAM\n1 HUSB @oldest@\n1 WIFE @partner_one@\n1 MARR Y\n\
+         1 CHIL @older_branch_second@\n1 CHIL @older_branch_first@\n\
+         0 @second@ FAM\n1 HUSB @younger@\n1 WIFE @partner_two@\n1 MARR Y\n\
+         1 CHIL @younger_branch_second@\n1 CHIL @younger_branch_first@\n\
+         0 TRLR\n",
+    );
+    let tree = Tree::parse(input.as_bytes()).ok().unwrap();
+    for (root, mode) in [
+        ("@father@", "descendants"),
+        ("@father@", "relatives"),
+        ("@middle@", "relatives"),
+        ("@unknown_a@", "relatives"),
+    ] {
+        let layout = json(&tree.layout(root, mode, 0, "{}", true).unwrap());
+        let nodes = layout["nodes"].as_array().unwrap();
+        let x = |id: &str| {
+            nodes.iter().find(|node| node["id"] == id).unwrap()["x"]
+                .as_f64()
+                .unwrap()
+        };
+        let expected = [
+            "@oldest@",
+            "@middle@",
+            "@younger@",
+            "@youngest@",
+            "@unknown_b@",
+            "@unknown_a@",
+        ];
+        assert!(
+            expected.windows(2).all(|pair| x(pair[0]) < x(pair[1])),
+            "{root} in {mode}: {:?}",
+            expected.map(x)
+        );
+        assert!(((x("@oldest@") - x("@partner_one@")).abs() - 260.0).abs() < 0.01);
+        assert!(((x("@younger@") - x("@partner_two@")).abs() - 260.0).abs() < 0.01);
+        let grandchildren = [
+            "@older_branch_first@",
+            "@older_branch_second@",
+            "@younger_branch_first@",
+            "@younger_branch_second@",
+        ];
+        assert!(
+            grandchildren.windows(2).all(|pair| x(pair[0]) < x(pair[1])),
+            "{root} in {mode}: {:?}",
+            grandchildren.map(x)
+        );
+        for (parents, children) in [
+            (
+                ["@oldest@", "@partner_one@"],
+                ["@older_branch_first@", "@older_branch_second@"],
+            ),
+            (
+                ["@younger@", "@partner_two@"],
+                ["@younger_branch_first@", "@younger_branch_second@"],
+            ),
+        ] {
+            let parent_center = (x(parents[0]) + x(parents[1])) / 2.0;
+            assert!(
+                (x(children[0])..=x(children[1])).contains(&parent_center),
+                "{root} in {mode}: {parents:?} centered at {parent_center}, {children:?} at {:?}",
+                children.map(x)
+            );
+        }
+    }
+}

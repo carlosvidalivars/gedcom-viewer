@@ -10,6 +10,7 @@ const FAMILY_GAP: f32 = 56.0;
 const CROSSING_COST: f64 = 180.0;
 
 type Links<'a> = BTreeMap<i32, Vec<(&'a [usize], usize)>>;
+type BlockOrder = BTreeMap<i32, Vec<(usize, usize)>>;
 
 pub(super) fn positions(
     generations: &[i32],
@@ -49,14 +50,19 @@ pub(super) fn positions(
             groups.size[leader] == 1
         })
         .collect();
+    let mut sibling_rank = vec![0; generations.len()];
     for family in unions {
         let mut by_generation = HashMap::new();
-        for &child in &family.children {
+        for (rank, &child) in family.children.iter().enumerate() {
+            let generation = generations[child];
             if !available[child] {
+                // Do not group siblings across one who already has a household.
+                by_generation.remove(&generation);
                 continue;
             }
             available[child] = false;
-            if let Some(first) = by_generation.insert(generations[child], child) {
+            sibling_rank[child] = rank;
+            if let Some(first) = by_generation.insert(generation, child) {
                 groups.join(first, child);
             }
         }
@@ -65,6 +71,7 @@ pub(super) fn positions(
     let mut rows = BTreeMap::<i32, Vec<usize>>::new();
     let mut blocks: Vec<Vec<usize>> = Vec::new();
     let mut block_id = HashMap::new();
+    let mut block_of = vec![0; generations.len()];
     for (i, &generation) in generations.iter().enumerate() {
         let leader = groups.leader(i);
         let id = *block_id.entry(leader).or_insert_with(|| {
@@ -74,14 +81,20 @@ pub(super) fn positions(
             id
         });
         blocks[id].push(i);
+        block_of[i] = id;
     }
 
     let mut placed = vec![false; generations.len()];
     for block in &mut blocks {
-        if block.len() > 1 && block.iter().any(|&i| !partners[i].is_empty()) {
-            order_partners(block, &partners, &mut placed);
+        if block.len() > 1 {
+            if block.iter().any(|&i| !partners[i].is_empty()) {
+                order_partners(block, &partners, &mut placed);
+            } else {
+                block.sort_by_key(|&i| sibling_rank[i]);
+            }
         }
     }
+    let sibling_order = sibling_block_order(generations, unions, &block_of);
 
     let mut x = vec![0.0; generations.len()];
     let mut targets = vec![0.0; blocks.len()];
@@ -108,11 +121,13 @@ pub(super) fn positions(
     let mut best_score = f64::INFINITY;
     let mut consider = |positions: &[f32], rows: &BTreeMap<i32, Vec<usize>>| {
         let mut candidate = positions.to_vec();
-        align_parent_blocks(
+        align_blocks(
             generations,
             unions,
             &mut rows.clone(),
             &blocks,
+            &block_of,
+            &sibling_order,
             &mut candidate,
         );
         // Keep long connectors costly even when the endpoint order looks better.
@@ -206,6 +221,15 @@ pub(super) fn positions(
     if direct_ancestry {
         ancestry::pack_ancestors(&rows, &blocks, &links, &mut best);
     }
+    let first_parent_row = if direct_ancestry { 0 } else { i32::MIN };
+    align_descendant_blocks(
+        &mut rows,
+        &blocks,
+        &block_of,
+        &sibling_order,
+        links.range(first_parent_row..),
+        &mut best,
+    );
     compact_married_partners(&blocks, unions, &mut best);
     best
 }
@@ -307,22 +331,85 @@ fn crossings(links: &Links<'_>, x: &[f32]) -> usize {
         .sum()
 }
 
-fn align_parent_blocks(
+fn sibling_block_order(
+    generations: &[i32],
+    unions: &[Union<'_>],
+    block_of: &[usize],
+) -> BlockOrder {
+    let mut order = BlockOrder::new();
+    for family in unions.iter().filter(|family| family.children.len() > 1) {
+        let mut previous = HashMap::new();
+        for &child in &family.children {
+            let row = generations[child];
+            let block = block_of[child];
+            if let Some(before) = previous.insert(row, block) {
+                if before != block {
+                    order.entry(row).or_default().push((before, block));
+                }
+            }
+        }
+    }
+    order
+}
+
+fn align_descendant_blocks<'a>(
+    rows: &mut BTreeMap<i32, Vec<usize>>,
+    blocks: &[Vec<usize>],
+    block_of: &[usize],
+    sibling_order: &BlockOrder,
+    links: impl Iterator<Item = (&'a i32, &'a Vec<(&'a [usize], usize)>)>,
+    x: &mut [f32],
+) {
+    let mut attachments = vec![(0.0, 0.0, 0); blocks.len()];
+    let mut origins = vec![0.0; blocks.len()];
+    let mut targets = vec![0.0; blocks.len()];
+    let mut rank = vec![0; blocks.len()];
+    // Use the final parent positions so a change in one row carries down to its descendants.
+    for (&parent_row, layer) in links {
+        let generation = parent_row + 1;
+        let row = rows.get_mut(&generation).unwrap();
+        for &(adults, child) in layer {
+            let (parent_x, child_x, count) = &mut attachments[block_of[child]];
+            *parent_x += center(adults, x).unwrap();
+            *child_x += x[child];
+            *count += 1;
+        }
+        for &block in row.iter() {
+            let current = center(&blocks[block], x).unwrap();
+            let (parent_x, child_x, count) = attachments[block];
+            origins[block] = current;
+            targets[block] = current;
+            if count > 0 {
+                origins[block] = parent_x / count as f32;
+                // Align the child within its block, which can also include a partner.
+                targets[block] += (parent_x - child_x) / count as f32;
+            }
+        }
+        row.sort_by(|&a, &b| {
+            origins[a]
+                .total_cmp(&origins[b])
+                .then_with(|| x[blocks[a][0]].total_cmp(&x[blocks[b][0]]))
+        });
+        if let Some(order) = sibling_order.get(&generation) {
+            enforce_order(row, order, &[], &mut rank);
+        }
+        pack(row, blocks, &targets, x);
+    }
+}
+
+fn align_blocks(
     generations: &[i32],
     unions: &[Union<'_>],
     rows: &mut BTreeMap<i32, Vec<usize>>,
     blocks: &[Vec<usize>],
+    block_of: &[usize],
+    sibling_order: &BlockOrder,
     x: &mut [f32],
 ) {
-    let mut block_of = vec![0; x.len()];
-    let mut targets = Vec::with_capacity(blocks.len());
-    for (id, block) in blocks.iter().enumerate() {
-        for &member in block {
-            block_of[member] = id;
-        }
-        targets.push(center(block, x).unwrap());
-    }
-
+    let targets: Vec<_> = blocks
+        .iter()
+        .map(|block| center(block, x).unwrap())
+        .collect();
     let mut parent_blocks = vec![Vec::new(); x.len()];
     let mut couples = BTreeMap::<i32, Vec<(usize, usize)>>::new();
     for family in unions {
@@ -343,50 +430,78 @@ fn align_parent_blocks(
         }
     }
 
-    let mut successors = vec![Vec::new(); blocks.len()];
-    let mut incoming = vec![0; blocks.len()];
     let mut rank = vec![0; blocks.len()];
     // Fix younger rows first so each older row follows the final spouse order.
     for (&generation, row) in rows.iter_mut().rev() {
-        let Some(couples) = couples.get(&(generation + 1)) else {
-            continue;
-        };
-        let mut crossed = false;
-        for &(a, b) in couples {
+        let mut parent_order = Vec::new();
+        for &(a, b) in couples.get(&(generation + 1)).into_iter().flatten() {
             let (left, right) = if x[a] < x[b] { (a, b) } else { (b, a) };
             let (left, right) = (&parent_blocks[left], &parent_blocks[right]);
             for &before in left.iter().filter(|block| !right.contains(block)) {
                 for &after in right.iter().filter(|block| !left.contains(block)) {
-                    successors[before].push(after);
-                    incoming[after] += 1;
-                    crossed |= targets[before] > targets[after];
+                    parent_order.push((before, after));
                 }
             }
         }
-        if !crossed {
+        let sibling_order = sibling_order
+            .get(&generation)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        if parent_order.is_empty() && sibling_order.is_empty() {
             continue;
         }
 
         row.sort_by(|&a, &b| targets[a].total_cmp(&targets[b]));
-        let mut pending = BTreeSet::new();
-        for (i, &block) in row.iter().enumerate() {
-            rank[block] = i;
-            pending.insert((incoming[block] != 0, i, block));
+        if enforce_order(row, sibling_order, &parent_order, &mut rank) {
+            pack(row, blocks, &targets, x);
         }
-        row.clear();
-        // A cycle can arise when different couples share parental blocks.
-        // In that case, keep the earlier block from the original layout first.
-        while let Some((_, _, block)) = pending.pop_first() {
-            row.push(block);
-            for &after in &successors[block] {
-                incoming[after] -= 1;
-                if incoming[after] == 0 && pending.remove(&(true, rank[after], after)) {
-                    pending.insert((false, rank[after], after));
-                }
+    }
+}
+
+fn enforce_order(
+    row: &mut [usize],
+    sibling_order: &[(usize, usize)],
+    parent_order: &[(usize, usize)],
+    rank: &mut [usize],
+) -> bool {
+    for (index, &block) in row.iter().enumerate() {
+        rank[block] = index;
+    }
+    if sibling_order
+        .iter()
+        .chain(parent_order)
+        .all(|&(before, after)| rank[before] < rank[after])
+    {
+        return false;
+    }
+    let mut successors = vec![Vec::new(); row.len()];
+    let mut incoming = vec![[0, 0]; row.len()];
+    for (kind, edges) in [sibling_order, parent_order].into_iter().enumerate() {
+        for &(before, after) in edges {
+            successors[rank[before]].push((rank[after], kind));
+            incoming[rank[after]][kind] += 1;
+        }
+    }
+    // Follow both orders where possible. When constraints conflict, prioritize
+    // siblings, then use the position in the original row to break ties.
+    let priority =
+        |index: usize, [siblings, parents]: [usize; 2]| (siblings != 0, parents != 0, index);
+    let mut pending: BTreeSet<_> = (0..row.len())
+        .map(|index| priority(index, incoming[index]))
+        .collect();
+    let mut ordered = Vec::with_capacity(row.len());
+    while let Some((_, _, index)) = pending.pop_first() {
+        ordered.push(row[index]);
+        for &(after, kind) in &successors[index] {
+            let previous = priority(after, incoming[after]);
+            incoming[after][kind] -= 1;
+            if incoming[after][kind] == 0 && pending.remove(&previous) {
+                pending.insert(priority(after, incoming[after]));
             }
         }
-        pack(row, blocks, &targets, x);
     }
+    row.copy_from_slice(&ordered);
+    true
 }
 
 fn order_partners(block: &mut Vec<usize>, partners: &[Vec<usize>], placed: &mut [bool]) {
