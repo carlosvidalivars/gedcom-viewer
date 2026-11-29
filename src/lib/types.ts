@@ -8,9 +8,12 @@ export type TreeNode = PersonLabel & {
   portraits?: string[];
   x: number; y: number; generation: number;
   canUp: boolean; canDown: boolean; upFamilies: string[]; downFamilies: string[]; distance: number;
+  uncertain?: boolean;
 };
 export type Union = {
   id: string; adults: number[]; children: number[]; married: boolean;
+  uncertain?: boolean;
+  uncertainChildren?: number[];
   marriageDate?: string; marriagePlace?: string;
 };
 export type Layout = { nodes: TreeNode[]; unions: Union[]; truncated: boolean };

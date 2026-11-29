@@ -55,15 +55,32 @@ function nodePose(node: TreeNode, frame: FocusFrame): Pose {
     alpha: from.alpha + (1 - from.alpha) * t };
 }
 
-function drawVisibleLine(graphics: Graphics, a: Point, b: Point, view: Bounds) {
+function drawVisibleLine(graphics: Graphics, a: Point, b: Point, view: Bounds, dashed = false) {
+  const dash = 6.5;
+  const gap = 4.5;
+  const step = dash + gap;
   if (a.x === b.x && a.x >= view.left && a.x <= view.right) {
     const top = Math.max(view.top, Math.min(a.y, b.y));
     const bottom = Math.min(view.bottom, Math.max(a.y, b.y));
-    if (top < bottom) graphics.moveTo(a.x, top).lineTo(a.x, bottom);
+    if (top < bottom) {
+      if (!dashed) graphics.moveTo(a.x, top).lineTo(a.x, bottom);
+      else {
+        for (let pos = top; pos < bottom; pos += step) {
+          graphics.moveTo(a.x, pos).lineTo(a.x, Math.min(pos + dash, bottom));
+        }
+      }
+    }
   } else if (a.y === b.y && a.y >= view.top && a.y <= view.bottom) {
     const left = Math.max(view.left, Math.min(a.x, b.x));
     const right = Math.min(view.right, Math.max(a.x, b.x));
-    if (left < right) graphics.moveTo(left, a.y).lineTo(right, a.y);
+    if (left < right) {
+      if (!dashed) graphics.moveTo(left, a.y).lineTo(right, a.y);
+      else {
+        for (let pos = left; pos < right; pos += step) {
+          graphics.moveTo(pos, a.y).lineTo(Math.min(pos + dash, right), a.y);
+        }
+      }
+    }
   }
 }
 
@@ -85,7 +102,10 @@ function drawLinks(segments: Connector[], bounds: Bounds, selected: string,
     if (!intersects(segment.bounds, bounds)) continue;
     const target = segment.members.includes(selected) ? active : edges;
     for (const path of segment.paths) {
-      for (let i = 1; i < path.length; i++) drawVisibleLine(target, path[i - 1], path[i], bounds);
+      for (let i = 1; i < path.length; i++) drawVisibleLine(target, path[i - 1], path[i], bounds, false);
+    }
+    for (const path of segment.dashedPaths) {
+      for (let i = 1; i < path.length; i++) drawVisibleLine(target, path[i - 1], path[i], bounds, true);
     }
   }
   edges.stroke({ width: 1.4, color: lineColor, alpha: 0.85 });
@@ -126,19 +146,27 @@ function drawOverviewLinks(context: CanvasRenderingContext2D, segments: Connecto
   x: number, y: number, scale: number, alpha: number) {
   if (alpha <= 0) return;
   context.globalAlpha = alpha;
-  context.beginPath();
-  for (const segment of segments) {
-    if (!intersects(bounds, segment.bounds)) continue;
-    for (const path of segment.paths) {
-      context.moveTo(x + path[0].x * scale, y + path[0].y * scale);
-      for (let i = 1; i < path.length; i++) {
-        context.lineTo(x + path[i].x * scale, y + path[i].y * scale);
-      }
-    }
-  }
   context.strokeStyle = cssColor(lineColor);
   context.lineWidth = Math.max(0.45, 1.5 * scale);
-  context.stroke();
+  for (const dashed of [false, true]) {
+    context.save();
+    if (dashed) context.setLineDash([Math.max(1.5, 6.5 * scale), Math.max(1, 4.5 * scale)]);
+    context.beginPath();
+    let any = false;
+    for (const segment of segments) {
+      if (!intersects(bounds, segment.bounds)) continue;
+      const list = dashed ? segment.dashedPaths : segment.paths;
+      for (const path of list) {
+        any = true;
+        context.moveTo(x + path[0].x * scale, y + path[0].y * scale);
+        for (let i = 1; i < path.length; i++) {
+          context.lineTo(x + path[i].x * scale, y + path[i].y * scale);
+        }
+      }
+    }
+    if (any) context.stroke();
+    context.restore();
+  }
   for (const { bridge, bounds: segmentBounds } of segments) {
     if (!bridge || !intersects(bounds, segmentBounds)) continue;
     context.fillStyle = cssColor(generationColors(bridge.generation).border);
@@ -383,8 +411,15 @@ export async function createRenderer(host: HTMLElement, actions: {
         generation = node.generation;
         context.fillStyle = cssColor(generationColors(generation).fill);
       }
-      context.globalAlpha = alpha;
-      context.fillRect(x + point.x * scale - cardWidth / 2, y + point.y * scale - cardHeight / 2, cardWidth, cardHeight);
+      const left = x + point.x * scale - cardWidth / 2;
+      const top = y + point.y * scale - cardHeight / 2;
+      if (!node.uncertain) {
+        context.globalAlpha = alpha;
+        context.fillRect(left, top, cardWidth, cardHeight);
+      } else {
+        context.globalAlpha = alpha * 0.45;
+        context.fillRect(left, top, cardWidth, cardHeight);
+      }
     });
     if (selectedNode && !fan?.byKey.has(selectedNode.key)) {
       const pose = changing ? nodePose(selectedNode, changing) : { ...selectedNode, alpha: 1 };

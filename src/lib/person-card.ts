@@ -298,11 +298,44 @@ function drawOrnamentalRule(graphics: Graphics, y: number, halfWidth: number, co
     .fill({ color: dotColor, alpha: 0.55 });
 }
 
+function drawDashedRoundRect(
+  graphics: Graphics,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number,
+  dash = 6.5,
+  gap = 4.5,
+) {
+  const step = dash + gap;
+  const drawEdge = (x0: number, y0: number, x1: number, y1: number) => {
+    const len = Math.hypot(x1 - x0, y1 - y0);
+    if (len <= 0) return;
+    const ux = (x1 - x0) / len;
+    const uy = (y1 - y0) / len;
+    for (let pos = 0; pos < len; pos += step) {
+      const end = Math.min(pos + dash, len);
+      graphics.moveTo(x0 + ux * pos, y0 + uy * pos).lineTo(x0 + ux * end, y0 + uy * end);
+    }
+  };
+  drawEdge(x + r, y, x + w - r, y);
+  drawEdge(x + w, y + r, x + w, y + h - r);
+  drawEdge(x + w - r, y + h, x + r, y + h);
+  drawEdge(x, y + h - r, x, y + r);
+  graphics.moveTo(x + w - r, y).arcTo(x + w, y, x + w, y + r, r);
+  graphics.moveTo(x + w, y + h - r).arcTo(x + w, y + h, x + w - r, y + h, r);
+  graphics.moveTo(x + r, y + h).arcTo(x, y + h, x, y + h - r, r);
+  graphics.moveTo(x, y + r).arcTo(x, y, x + r, y, r);
+  return graphics;
+}
+
 export function drawPersonCard(node: TreeNode, options: {
   active: boolean; root: boolean; detailed: boolean; lifespan: boolean;
   branchControls: boolean; portrait?: Texture; collapsed: Readonly<Partial<Record<Direction, string[]>>>;
 }) {
   const { active, root, detailed, lifespan, branchControls, portrait, collapsed } = options;
+  const documented = !node.uncertain;
   const nameWithNicknames = displayName(node);
   const alternate = node.alternateNames?.join(' · ') ?? '';
   const card = new Container({ x: node.x, y: node.y });
@@ -315,16 +348,25 @@ export function drawPersonCard(node: TreeNode, options: {
       .fill({ color: accent, alpha: 0.14 });
   }
   shape.roundRect(-cardW / 2 + 1, -cardH / 2 + 3, cardW, cardH, 10)
-    .fill({ color: 0x282520, alpha: 0.075 });
-  shape.roundRect(-cardW / 2, -cardH / 2, cardW, cardH, 10)
-    .fill(palette.fill)
-    .stroke({ width: active ? 2.2 : 1.25, color: frameColor, alpha: active ? 0.95 : 0.88 });
-  shape.roundRect(-cardW / 2 + 4, -cardH / 2 + 4, cardW - 8, cardH - 8, 7)
-    .stroke({
-      width: root ? 1.15 : 0.85,
-      color: root || active ? accent : palette.border,
-      alpha: root ? 0.55 : active ? 0.35 : 0.36,
-    });
+    .fill({ color: 0x282520, alpha: documented ? 0.075 : 0.045 });
+  if (documented) {
+    shape.roundRect(-cardW / 2, -cardH / 2, cardW, cardH, 10)
+      .fill(palette.fill)
+      .stroke({ width: active ? 2.2 : 1.25, color: frameColor, alpha: active ? 0.95 : 0.88 });
+    shape.roundRect(-cardW / 2 + 4, -cardH / 2 + 4, cardW - 8, cardH - 8, 7)
+      .stroke({
+        width: root ? 1.15 : 0.85,
+        color: root || active ? accent : palette.border,
+        alpha: root ? 0.55 : active ? 0.35 : 0.36,
+      });
+  } else {
+    shape.roundRect(-cardW / 2, -cardH / 2, cardW, cardH, 10)
+      .fill(0xfffdf3);
+    shape.roundRect(-cardW / 2, -cardH / 2, cardW, cardH, 10)
+      .fill({ color: palette.fill, alpha: 0.42 });
+    drawDashedRoundRect(shape, -cardW / 2, -cardH / 2, cardW, cardH, 10)
+      .stroke({ width: active ? 2.2 : 1.4, color: frameColor, alpha: active ? 0.95 : 0.85 });
+  }
   if (root) {
     // Small botanical diamond crest on the top inner frame for the focal person.
     const ry = -cardH / 2 + 4;

@@ -25,6 +25,7 @@ struct Person {
     events: Vec<Event>,
     evidence: Evidence,
     parents: Vec<usize>,
+    uncertain_parents: Vec<usize>,
     unions: Vec<usize>,
 }
 
@@ -42,6 +43,7 @@ struct Evidence {
     notes: Vec<String>,
     source_ids: Vec<String>,
     media: Vec<Attachment>,
+    max_quay: Option<u8>,
 }
 
 #[derive(Default, Clone, Serialize)]
@@ -200,6 +202,10 @@ impl Tree {
             }
         }
         paths
+    }
+
+    pub(crate) fn is_uncertain(evidence: &Evidence) -> bool {
+        evidence.max_quay.is_some_and(|quay| quay <= 1)
     }
 
     fn evidence_details<'a>(&'a self, evidence: &'a Evidence) -> EvidenceDetails<'a> {

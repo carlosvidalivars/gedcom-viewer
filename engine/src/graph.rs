@@ -38,6 +38,8 @@ struct Node<'a> {
     up_families: Vec<&'a str>,
     down_families: Vec<&'a str>,
     distance: usize,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    uncertain: bool,
 }
 
 #[derive(Serialize, Default)]
@@ -47,6 +49,10 @@ struct Union<'a> {
     adults: Vec<usize>,
     children: Vec<usize>,
     married: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    uncertain: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    uncertain_children: Vec<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     marriage_date: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -106,11 +112,22 @@ pub(crate) fn layout(
                 .min_by_key(|event| {
                     usize::from(event.date.is_empty()) + usize::from(event.place.is_empty())
                 });
+            let uncertain_children: Vec<_> = children
+                .iter()
+                .copied()
+                .filter(|&slot| {
+                    tree.people[branches.nodes[slot].person]
+                        .uncertain_parents
+                        .contains(&union.family)
+                })
+                .collect();
             Union {
                 id: &family.id,
                 adults: union.adults.clone(),
                 children,
                 married: marriage.is_some(),
+                uncertain: Tree::is_uncertain(&family.evidence),
+                uncertain_children,
                 marriage_date: marriage
                     .map(|event| event.date.as_str())
                     .filter(|date| !date.is_empty()),
@@ -163,6 +180,7 @@ pub(crate) fn layout(
                 up_families: family_ids(&at.up_families),
                 down_families: family_ids(&at.down_families),
                 distance: at.distance,
+                uncertain: Tree::is_uncertain(&p.evidence),
             }
         })
         .collect();

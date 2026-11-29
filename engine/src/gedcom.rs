@@ -156,9 +156,17 @@ fn evidence(line: Line<'_>, children: &[Line<'_>], target: &mut Evidence) {
             if !note.is_empty() {
                 push_unique(&mut target.notes, note);
             }
+            for (detail, nested) in sections(children, line.level + 1) {
+                if detail.tag == "SOUR" {
+                    evidence(detail, nested, target);
+                }
+            }
         }
         "SOUR" if !line.value.is_empty() => {
-            push_unique(&mut target.source_ids, line.value.to_owned())
+            push_unique(&mut target.source_ids, line.value.to_owned());
+            if let Ok(quay) = field(children, line.level + 1, "QUAY").parse::<u8>() {
+                target.max_quay = Some(target.max_quay.map_or(quay, |current| current.max(quay)));
+            }
         }
         "OBJE" => attachment(line, children, &mut target.media, false),
         _ => {}
@@ -188,6 +196,7 @@ pub(crate) fn normalize(value: &str) -> String {
 #[derive(Default)]
 struct Links {
     parents: Vec<String>,
+    uncertain_parents: Vec<String>,
     unions: Vec<String>,
 }
 
@@ -229,12 +238,29 @@ fn record(
                         for (detail, nested) in sections(children, 2) {
                             if detail.tag == "NICK" {
                                 nickname(detail.value, nested, 3, &mut person.nicknames);
+                            } else {
+                                evidence(detail, nested, &mut person.evidence);
                             }
                         }
                     }
                     "NICK" => nickname(line.value, children, 2, &mut person.nicknames),
                     "SEX" => person.sex = line.value.to_owned(),
-                    "FAMC" => links.parents.push(line.value.to_owned()),
+                    "FAMC" => {
+                        links.parents.push(line.value.to_owned());
+                        let stat = field(children, 2, "STAT");
+                        let mut famc_evidence = Evidence::default();
+                        for (detail, nested) in sections(children, 2) {
+                            if detail.tag == "SOUR" {
+                                evidence(detail, nested, &mut famc_evidence);
+                            }
+                        }
+                        if stat.eq_ignore_ascii_case("challenged")
+                            || stat.eq_ignore_ascii_case("disproven")
+                            || Tree::is_uncertain(&famc_evidence)
+                        {
+                            push_unique(&mut links.uncertain_parents, line.value.to_owned());
+                        }
+                    }
                     "FAMS" => links.unions.push(line.value.to_owned()),
                     "OBJE" => attachment(line, children, &mut person.evidence.media, true),
                     tag if EVENTS.contains(&tag) => {
@@ -409,6 +435,11 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Tree, String> {
                         tree.people[p].id
                     ));
                 }
+            }
+        }
+        for id in links.uncertain_parents {
+            if let Some(&f) = family_index.get(&id) {
+                push_unique(&mut tree.people[p].uncertain_parents, f);
             }
         }
     }

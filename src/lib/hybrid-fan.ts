@@ -237,7 +237,8 @@ export function buildHybridLayout(layout: Layout): { fan?: HybridFan; lowerLayou
     const adults = union.adults.map(i => remap.get(i)).filter((i): i is number => i !== undefined);
     const children = union.children.map(i => remap.get(i)).filter((i): i is number => i !== undefined);
     if (adults.length + children.length >= 2 && adults.length === union.adults.length && children.length === union.children.length) {
-      lowerUnions.push({ ...union, adults, children });
+      const uncertainChildren = union.uncertainChildren?.map(i => remap.get(i)).filter((i): i is number => i !== undefined);
+      lowerUnions.push({ ...union, adults, children, ...(uncertainChildren?.length ? { uncertainChildren } : {}) });
     }
   }
 

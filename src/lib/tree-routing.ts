@@ -15,7 +15,7 @@ export type MarriageCaption = { lines: string[]; width: number; height: number }
 export type MarriageLabel = Bounds & { lines: string[]; attached?: boolean; stemFrom?: number };
 
 export type Connector = {
-  members: string[]; paths: Point[][]; junction: Point; bounds: Bounds;
+  members: string[]; paths: Point[][]; dashedPaths: Point[][]; junction: Point; bounds: Bounds;
   married: boolean; joined: boolean; bridge?: Bridge; marriageLabel?: MarriageLabel;
 };
 
@@ -164,7 +164,7 @@ function separateCrossings(connectors: Connector[]) {
   const clearance = 8;
   const bands = new Map<number, Vertical[]>();
   for (const family of connectors) {
-    for (const [a, b] of family.paths) {
+    for (const [a, b] of [...family.paths, ...family.dashedPaths]) {
       if (a.x !== b.x || a.y === b.y) continue;
       const top = Math.min(a.y, b.y);
       const bottom = Math.max(a.y, b.y);
@@ -396,10 +396,16 @@ export function routeUnions(layout: Layout, cardWidth: number, cardHeight: numbe
       marriageLabel = { left, right, top, bottom: top + caption.height, lines: caption.lines, attached };
     }
     const paths: Point[][] = [];
+    const dashedPaths: Point[][] = [];
+    const unionUncertain = Boolean(union.uncertain);
+    const uncertainChildKeys = new Set((union.uncertainChildren ?? []).map(i => layout.nodes[i]?.key));
+    const pushPath = (segment: Point[], dashed: boolean) => {
+      (dashed ? dashedPaths : paths).push(segment);
+    };
     if (parent) {
-      paths.push([{ x: parent.left, y }, { x: parent.right, y }]);
+      pushPath([{ x: parent.left, y }, { x: parent.right, y }], unionUncertain);
       for (const adult of adults) {
-        paths.push([{ x: adult.x, y: rowY(adult.node.generation) + halfCard }, { x: adult.x, y }]);
+        pushPath([{ x: adult.x, y: rowY(adult.node.generation) + halfCard }, { x: adult.x, y }], unionUncertain);
       }
     }
     let top = y;
@@ -408,24 +414,26 @@ export function routeUnions(layout: Layout, cardWidth: number, cardHeight: numbe
       const bend = bendAt(bus);
       top = Math.min(top, bend);
       bottom = Math.max(bottom, bend);
-      paths.push([{ x: bus.left, y: bend }, { x: bus.right, y: bend }]);
+      const allUncertain = unionUncertain || (bus.ports.length > 0 && bus.ports.every(c => uncertainChildKeys.has(c.node.key)));
+      pushPath([{ x: bus.left, y: bend }, { x: bus.right, y: bend }], allUncertain);
       for (const child of bus.ports) {
-        paths.push([{ x: child.x, y: bend }, { x: child.x, y: rowY(bus.row + 1) - halfCard }]);
+        const childDashed = unionUncertain || uncertainChildKeys.has(child.node.key);
+        pushPath([{ x: child.x, y: bend }, { x: child.x, y: rowY(bus.row + 1) - halfCard }], childDashed);
       }
     }
     if (marriageLabel && bottom < marriageLabel.top) marriageLabel.stemFrom = bottom;
-    if (top < bottom) paths.push([{ x, y: top }, { x, y: bottom }]);
+    if (top < bottom) pushPath([{ x, y: top }, { x, y: bottom }], unionUncertain);
 
     const bounds = bridge
       ? { left: bridge.left, top: y - bridgeHalfHeight, right: bridge.right, bottom: y + bridgeHalfHeight }
       : { left: x, top: y, right: x, bottom: y };
-    for (const path of paths) for (const p of path) {
+    for (const path of [...paths, ...dashedPaths]) for (const p of path) {
       bounds.left = Math.min(bounds.left, p.x);
       bounds.top = Math.min(bounds.top, p.y);
       bounds.right = Math.max(bounds.right, p.x);
       bounds.bottom = Math.max(bounds.bottom, p.y);
     }
-    return { members: [...adults, ...children].map(port => port.node.key), paths,
+    return { members: [...adults, ...children].map(port => port.node.key), paths, dashedPaths,
       junction: { x, y }, bounds, married: union.married && adults.length > 1, joined, bridge, marriageLabel };
   });
   separateCrossings(connectors);
