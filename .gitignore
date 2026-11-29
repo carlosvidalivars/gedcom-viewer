@@ -3,6 +3,7 @@ dist/
 src/wasm/
 target/
 src-tauri/gen/
+/src-tauri/plugins/android-credentials/android/build/
 .DS_Store
 .env*
 

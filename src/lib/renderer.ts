@@ -9,7 +9,7 @@ import { bridgeHalfHeight, routeUnions } from './tree-routing';
 import type { Bounds, Connector, MarriageLabel, Point } from './tree-routing';
 import type { Branches, Direction, Layout, TreeNode } from './types';
 
-const lineColor = 0x45464b;
+const lineColor = 0x7a7368;
 const focusDuration = 700;
 const cssColor = (color: number) => `#${color.toString(16).padStart(6, '0')}`;
 
@@ -86,7 +86,7 @@ function drawLinks(segments: Connector[], bounds: Bounds, selected: string,
       for (let i = 1; i < path.length; i++) drawVisibleLine(target, path[i - 1], path[i], bounds);
     }
   }
-  edges.stroke({ width: 1.5, color: lineColor, alpha: 0.95 });
+  edges.stroke({ width: 1.4, color: lineColor, alpha: 0.85 });
   active.stroke({ width: 2.2, color: accent, alpha: 0.95 });
   const visible = new Set<MarriageLabel>();
   for (const { junction, married, members, bridge, marriageLabel, bounds: segmentBounds } of segments) {
@@ -110,7 +110,7 @@ function drawLinks(segments: Connector[], bounds: Bounds, selected: string,
     if (!inside(bounds, junction.x, junction.y, 12)) continue;
     if (married) {
       if (!bridge) marks.roundRect(junction.x - 9, junction.y - 6, 18, 12, 3)
-        .fill(0xfff8ef).stroke({ width: 1.5, color });
+        .fill(0xfdfbf6).stroke({ width: 1.4, color });
       for (const offset of [-2, 2]) {
         marks.moveTo(junction.x - 3.5, junction.y + offset)
           .lineTo(junction.x + 3.5, junction.y + offset).stroke({ width: 1.2, color });
@@ -375,7 +375,7 @@ export async function createRenderer(host: HTMLElement, actions: {
     }
 
     context.setTransform(resolution * scale, 0, 0, resolution * scale, resolution * x, resolution * y);
-    context.fillStyle = '#212b35';
+    context.fillStyle = '#282520';
     context.font = compactFont;
     context.textAlign = 'center';
     context.textBaseline = 'middle';
@@ -395,10 +395,10 @@ export async function createRenderer(host: HTMLElement, actions: {
       }
       if (alternate) {
         context.font = '500 14px "Manrope Variable", system-ui, sans-serif';
-        context.fillStyle = '#4b5565';
+        context.fillStyle = '#5e5a52';
         context.fillText(alternate, point.x, top + (lines.length - 1) * compactLineHeight + 21, compactNameWidth);
         context.font = compactFont;
-        context.fillStyle = '#212b35';
+        context.fillStyle = '#282520';
       }
     });
     context.globalAlpha = 1;

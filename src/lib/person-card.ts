@@ -6,17 +6,17 @@ import type { Direction, TreeNode, Union } from './types';
 
 export const cardW = 258;
 export const cardH = 146;
-export const accent = 0x304d81;
+export const accent = 0x3a5a47;
 
 const generations = [
-  { fill: 0xffffdc, border: 0x655e48, ink: 0x514b35 },
-  { fill: 0xffebda, border: 0x75604f, ink: 0x644e3e },
-  { fill: 0xffdede, border: 0x77585b, ink: 0x68474b },
-  { fill: 0xfbe0ee, border: 0x775c6d, ink: 0x664658 },
-  { fill: 0xf0e1f9, border: 0x6c5c7b, ink: 0x584669 },
-  { fill: 0xe1eafb, border: 0x546781, ink: 0x405774 },
-  { fill: 0xe1f0e5, border: 0x5c7564, ink: 0x45644f },
-  { fill: 0xe7f4f4, border: 0x5c787a, ink: 0x466468 },
+  { fill: 0xfbf8ec, border: 0x9c9278, ink: 0x5c533c },
+  { fill: 0xfaf0e4, border: 0xa68972, ink: 0x6b503c },
+  { fill: 0xf8e9e8, border: 0xa58080, ink: 0x6b4a4a },
+  { fill: 0xf5eaf2, border: 0x9c8295, ink: 0x614a5b },
+  { fill: 0xefecf6, border: 0x8d84a3, ink: 0x554c6b },
+  { fill: 0xeaf0f6, border: 0x7b8ea1, ink: 0x45586b },
+  { fill: 0xeaf3ec, border: 0x7b9482, ink: 0x445e4b },
+  { fill: 0xe9f3f2, border: 0x789492, ink: 0x425e5c },
 ];
 
 export function generationColors(generation: number) {
@@ -24,8 +24,8 @@ export function generationColors(generation: number) {
   return generations[index % generations.length];
 }
 
-const ink = 0x212b35;
-const muted = 0x4b5565;
+const ink = 0x282520;
+const muted = 0x5e5a52;
 const fontFamily = ['Manrope Variable', 'system-ui', 'sans-serif'];
 
 function style(fontSize: number, fontWeight: '500' | '700', lineHeight = 0) {
@@ -115,9 +115,9 @@ export function drawMarriageCaption(label: MarriageLabel, color: number) {
   const { left, right, top, bottom, lines, stemFrom } = label;
   const x = (left + right) / 2;
   const base = new Graphics();
-  if (stemFrom !== undefined) base.moveTo(x, stemFrom).lineTo(x, top).stroke({ width: 1.5, color });
-  base.roundRect(left, top, right - left, bottom - top, 4)
-    .fill(0xfff8ef).stroke({ width: 1.5, color });
+  if (stemFrom !== undefined) base.moveTo(x, stemFrom).lineTo(x, top).stroke({ width: 1.4, color });
+  base.roundRect(left, top, right - left, bottom - top, 5)
+    .fill(0xfdfbf6).stroke({ width: 1.25, color });
   const captions = lines.map((line, index) => {
     const caption = text(line, x, top + 5 + index * 18, marriageStyle);
     caption.anchor.x = 0.5;
@@ -147,10 +147,12 @@ export function drawPersonCard(node: TreeNode, options: {
   const card = new Container({ x: node.x, y: node.y });
   const palette = generationColors(node.generation);
   const shape = new Graphics();
-  shape.roundRect(-cardW / 2, -cardH / 2, cardW, cardH, 4)
-    .fill(palette.fill).stroke({ width: active ? 3 : 1.8, color: active ? accent : palette.border });
-  if (root) shape.roundRect(-cardW / 2 + 4, -cardH / 2 + 4, cardW - 8, cardH - 8, 2)
-    .stroke({ width: 1, color: accent, alpha: 0.4 });
+  shape.roundRect(-cardW / 2 + 1, -cardH / 2 + 3, cardW, cardH, 7)
+    .fill({ color: 0x282520, alpha: 0.07 });
+  shape.roundRect(-cardW / 2, -cardH / 2, cardW, cardH, 7)
+    .fill(palette.fill).stroke({ width: active ? 2.5 : 1.25, color: active ? accent : palette.border });
+  if (root) shape.roundRect(-cardW / 2 + 4, -cardH / 2 + 4, cardW - 8, cardH - 8, 4)
+    .stroke({ width: 1, color: accent, alpha: 0.45 });
   if (branchControls) {
     for (const [direction, enabled, open, sign] of [
       ['up', node.canUp, node.upFamilies.length > 0, -1],
