@@ -659,7 +659,7 @@
         {#if compact && busy}<div class="mobile-busy" aria-live="polite">Procesando…</div>{/if}
 
         <div class="tree-bottom">
-          <div class="legend"><span class="marriage-key" aria-hidden="true">=</span><span>Matrimonio</span><span class="legend-divider"></span><span>{layout?.nodes.length ?? 0} en vista</span></div>
+          <div class="legend"><span class="marriage-key" aria-hidden="true"><svg viewBox="0 0 20 12" width="16" height="10" fill="none"><circle cx="7" cy="6" r="4" stroke="#b38a3e" stroke-width="1.5" /><circle cx="13" cy="6" r="4" stroke="#c9a050" stroke-width="1.5" /><path d="M9.6 2.8 A4 4 0 0 1 10.7 4.7" stroke="#fcf6e8" stroke-width="2.6" /><path d="M9.6 2.8 A4 4 0 0 1 10.7 4.7" stroke="#b38a3e" stroke-width="1.5" /></svg></span><span>Matrimonio</span><span class="legend-divider"></span><span>{layout?.nodes.length ?? 0} en vista</span></div>
           <div class="camera" role="group" aria-label="Controles del árbol">
             <button type="button" class="icon-button camera-zoom" title="Alejar" aria-label="Alejar" onclick={() => renderer?.zoom(1 / 1.2)}><Minus size={16} /></button>
             <span class="camera-zoom">{zoom}%</span>

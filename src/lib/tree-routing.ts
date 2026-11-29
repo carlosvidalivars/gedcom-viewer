@@ -4,17 +4,19 @@ export const bridgeHalfHeight = 8;
 export const laneSpacing = 14;
 const laneMargin = 20;
 const maxPairGap = 44;
+const maxJoinedGap = 4;
+const joinedCaptionMargin = 0;
 
 export type Point = { x: number; y: number };
 type Span = { left: number; right: number };
 export type Bounds = Span & { top: number; bottom: number };
 type Bridge = Span & { y: number; generation: number };
 export type MarriageCaption = { lines: string[]; width: number; height: number };
-export type MarriageLabel = Bounds & { lines: string[]; stemFrom?: number };
+export type MarriageLabel = Bounds & { lines: string[]; attached?: boolean; stemFrom?: number };
 
 export type Connector = {
   members: string[]; paths: Point[][]; junction: Point; bounds: Bounds;
-  married: boolean; bridge?: Bridge; marriageLabel?: MarriageLabel;
+  married: boolean; joined: boolean; bridge?: Bridge; marriageLabel?: MarriageLabel;
 };
 
 type Port = { node: TreeNode; x: number; toward: number };
@@ -22,8 +24,10 @@ type Lane = Span & { row: number; lane: number };
 type Bus = Lane & { origin: number; attachments: number[] };
 type ChildBus = Bus & { ports: Port[] };
 type CaptionLane = Lane & { caption: MarriageCaption };
-type Corridor = { adult: Bus[]; child: Bus[]; captions: CaptionLane[] };
-type Route = { union: Union; adults: Port[]; children: Port[]; bridge: boolean; caption?: MarriageCaption };
+type Corridor = { adult: Bus[]; child: Bus[]; joinedCaptions: CaptionLane[]; captions: CaptionLane[] };
+type Route = {
+  union: Union; adults: Port[]; children: Port[]; kind: 'joined' | 'bridge' | 'bus'; caption?: MarriageCaption;
+};
 type Column = { x: number; first: number; last: number };
 
 function span(points: readonly { x: number }[]): Span {
@@ -110,10 +114,10 @@ function orderLanes(buses: Bus[], count: number) {
 function spaceTrunks(routes: Route[], cardWidth: number) {
   const columns = new Map<number, Column[]>();
   const positions = new Map<Route, number>();
-  // Bridge exits have little room to move, so reserve their columns first.
-  for (const bridge of [true, false]) {
+  // Exits between adjacent cards have little room to move, so reserve their columns first.
+  for (const betweenCards of [true, false]) {
     for (const route of routes) {
-      if (route.bridge !== bridge) continue;
+      if ((route.kind !== 'bus') !== betweenCards) continue;
       const { adults, children } = route;
       const source = span(adults.length ? adults : children);
       const center = middle(source);
@@ -128,7 +132,8 @@ function spaceTrunks(routes: Route[], cardWidth: number) {
         last = Math.max(last, node.generation);
       }
       const space = source.right - source.left;
-      const maxShift = bridge ? (space - cardWidth) / 2 - 5 : Math.max(space / 2, cardWidth / 2 - 16);
+      const maxShift = route.kind === 'joined' ? 0 : route.kind === 'bridge'
+        ? (space - cardWidth) / 2 - 5 : Math.max(space / 2, cardWidth / 2 - 16);
       function available(x: number) {
         const bucket = Math.floor(x / laneSpacing);
         for (let i = bucket - 1; i <= bucket + 1; i++) {
@@ -239,13 +244,25 @@ function separateCrossings(connectors: Connector[]) {
 }
 
 export function routeUnions(layout: Layout, cardWidth: number, cardHeight: number,
-  captionFor?: (union: Union) => MarriageCaption | undefined) {
-  const bridgeOwners = new Map<string, Union>();
+  captionFor?: (union: Union, maxWidth?: number) => MarriageCaption) {
+  const pairOwners = new Map<string, Union>();
   for (const union of layout.unions) {
     if (union.adults.length !== 2) continue;
     const key = pairKey(union.adults);
-    const owner = bridgeOwners.get(key);
-    if (!owner || (union.married && !owner.married)) bridgeOwners.set(key, union);
+    const owner = pairOwners.get(key);
+    if (!owner || (union.married && !owner.married)) pairOwners.set(key, union);
+  }
+
+  const joined = new Set<Union>();
+  const joinedCounts = new Map<number, number>();
+  for (const union of pairOwners.values()) {
+    if (!union.married) continue;
+    const [left, right] = union.adults;
+    const a = layout.nodes[left];
+    const b = layout.nodes[right];
+    if (a.generation !== b.generation || Math.abs(Math.abs(a.x - b.x) - cardWidth) > maxJoinedGap) continue;
+    joined.add(union);
+    for (const i of union.adults) joinedCounts.set(i, (joinedCounts.get(i) ?? 0) + 1);
   }
 
   const adultPorts = new Map<TreeNode, Port[]>();
@@ -254,16 +271,19 @@ export function routeUnions(layout: Layout, cardWidth: number, cardHeight: numbe
     const adults = union.adults.map(i => layout.nodes[i]);
     const children = union.children.map(i => layout.nodes[i]);
     const gap = adults.length === 2 ? Math.abs(adults[0].x - adults[1].x) - cardWidth : -1;
-    const bridge = gap >= 0 && gap <= maxPairGap && adults[0].generation === adults[1].generation
-      && bridgeOwners.get(pairKey(union.adults)) === union;
+    const bridge = !union.married && gap >= 0 && gap <= maxPairGap && adults[0].generation === adults[1].generation
+      && pairOwners.get(pairKey(union.adults)) === union;
+    const kind = joined.has(union) ? 'joined' : bridge ? 'bridge' : 'bus';
     const origin = middle(span(adults.length ? adults : children));
     const destination = children.length ? middle(span(children)) : origin;
     const from = adults.map(node => ({ node, x: node.x, toward: destination }));
     const to = children.map(node => ({ node, x: node.x, toward: origin }));
-    if (!bridge) register(from, adultPorts);
+    if (kind === 'bus') register(from, adultPorts);
     register(to, childPorts);
-    const caption = union.married && adults.length > 1 ? captionFor?.(union) : undefined;
-    return { union, adults: from, children: to, bridge, caption };
+    const sharesCard = kind === 'joined' && union.adults.some(i => (joinedCounts.get(i) ?? 0) > 1);
+    const caption = union.married && adults.length > 1
+      ? captionFor?.(union, sharesCard ? cardWidth - laneSpacing - maxJoinedGap : undefined) : undefined;
+    return { union, adults: from, children: to, kind, caption };
   });
   spacePorts(adultPorts, cardWidth);
   spacePorts(childPorts, cardWidth);
@@ -271,18 +291,18 @@ export function routeUnions(layout: Layout, cardWidth: number, cardHeight: numbe
 
   const corridors = new Map<number, Corridor>();
   function corridorAt(row: number) {
-    const corridor = corridors.get(row) ?? { adult: [], child: [], captions: [] };
+    const corridor = corridors.get(row) ?? { adult: [], child: [], joinedCaptions: [], captions: [] };
     corridors.set(row, corridor);
     return corridor;
   }
 
   const planned = routes.map(route => {
-    const { adults, children, bridge, caption } = route;
+    const { adults, children, kind, caption } = route;
     const adultSpan = span(adults);
     const x = trunks.get(route)!;
     const row = adults.reduce((bottom, port) => Math.max(bottom, port.node.generation), -Infinity);
     let parent: Bus | undefined;
-    if (adults.length && !bridge) {
+    if (adults.length && kind === 'bus') {
       parent = { left: Math.min(adultSpan.left, x), right: Math.max(adultSpan.right, x), row, lane: 0,
         origin: x, attachments: adults.map(port => port.x) };
       corridorAt(row).adult.push(parent);
@@ -290,7 +310,8 @@ export function routeUnions(layout: Layout, cardWidth: number, cardHeight: numbe
     let captionLane: CaptionLane | undefined;
     if (caption) {
       captionLane = { row, left: x - caption.width / 2, right: x + caption.width / 2, lane: 0, caption };
-      corridorAt(row).captions.push(captionLane);
+      const corridor = corridorAt(row);
+      (kind === 'joined' ? corridor.joinedCaptions : corridor.captions).push(captionLane);
     }
     const childRows = new Map<number, Port[]>();
     for (const child of children) {
@@ -319,21 +340,27 @@ export function routeUnions(layout: Layout, cardWidth: number, cardHeight: numbe
     baseY.set(node.generation, node.y);
   }
   const extra = new Map<number, number>();
-  const captionRows = new Map<number, { adultHeight: number; pitch: number }>();
+  const rowBands = new Map<number, { joinedHeight: number; joinedPitch: number; adultHeight: number; captionPitch: number }>();
+  const captionPitch = (captions: CaptionLane[]) =>
+    captions.reduce((height, lane) => Math.max(height, lane.caption.height + 8), 0);
   for (const [row, corridor] of corridors) {
     const adultLanes = assignLanes(corridor.adult);
     const childLanes = assignLanes(corridor.child);
     orderLanes(corridor.adult, adultLanes);
     orderLanes(corridor.child, childLanes);
+    const joinedLanes = assignLanes(corridor.joinedCaptions);
     const captionLanes = assignLanes(corridor.captions);
-    const pitch = corridor.captions.reduce((height, lane) => Math.max(height, lane.caption.height + 8), 0);
-    if (captionLanes) captionRows.set(row, { adultHeight: adultLanes * laneSpacing, pitch });
+    const joinedPitch = captionPitch(corridor.joinedCaptions);
+    const fallbackPitch = captionPitch(corridor.captions);
+    const joinedHeight = joinedLanes * joinedPitch;
+    const adultHeight = adultLanes * laneSpacing;
+    rowBands.set(row, { joinedHeight, joinedPitch, adultHeight, captionPitch: fallbackPitch });
     const upper = baseY.get(row);
     const lower = baseY.get(row + 1);
     if (upper === undefined || lower === undefined) continue;
     // Reserve separate lanes at each edge of the gap, with a full lane between the two sets.
-    const needed = 2 * laneMargin + (adultLanes + childLanes - 1) * laneSpacing
-      + (captionLanes ? captionLanes * pitch + laneSpacing : 0);
+    const needed = 2 * laneMargin + joinedHeight + adultHeight + (childLanes - 1) * laneSpacing
+      + (captionLanes ? captionLanes * fallbackPitch + laneSpacing : 0);
     extra.set(row, Math.max(0, needed - (lower - upper - cardHeight)));
   }
 
@@ -349,20 +376,24 @@ export function routeUnions(layout: Layout, cardWidth: number, cardHeight: numbe
   const halfCard = cardHeight / 2;
   const bendAt = (bus: Bus) => rowY(bus.row + 1) - halfCard - laneMargin - bus.lane * laneSpacing;
   const connectors: Connector[] = planned.map(({ route, x, parent, branches, adultSpan, captionLane }) => {
-    const { adults, children, union } = route;
-    const bridge: Bridge | undefined = route.bridge ? {
+    const { adults, children, union, kind } = route;
+    const joined = kind === 'joined';
+    const bridge: Bridge | undefined = kind === 'bridge' ? {
       left: adultSpan.left + cardWidth / 2, right: adultSpan.right - cardWidth / 2,
       y: rowY(adults[0].node.generation), generation: adults[0].node.generation,
     } : undefined;
-    const y = bridge ? bridge.y : parent
-      ? rowY(parent.row) + halfCard + laneMargin + parent.lane * laneSpacing
+    const y = joined ? rowY(adults[0].node.generation) + halfCard : bridge ? bridge.y : parent
+      ? rowY(parent.row) + halfCard + laneMargin + rowBands.get(parent.row)!.joinedHeight + parent.lane * laneSpacing
       : branches.reduce((top, bus) => Math.min(top, bendAt(bus)), Infinity);
     let marriageLabel: MarriageLabel | undefined;
     if (captionLane) {
       const { row, lane, left, right, caption } = captionLane;
-      const { adultHeight, pitch } = captionRows.get(row)!;
-      const top = rowY(row) + halfCard + laneMargin + adultHeight + lane * pitch;
-      marriageLabel = { left, right, top, bottom: top + caption.height, lines: caption.lines };
+      const { joinedHeight, joinedPitch, adultHeight, captionPitch } = rowBands.get(row)!;
+      const attached = joined && lane === 0;
+      const offset = joined ? joinedCaptionMargin + lane * joinedPitch
+        : laneMargin + joinedHeight + adultHeight + lane * captionPitch;
+      const top = rowY(row) + halfCard + offset;
+      marriageLabel = { left, right, top, bottom: top + caption.height, lines: caption.lines, attached };
     }
     const paths: Point[][] = [];
     if (parent) {
@@ -395,7 +426,7 @@ export function routeUnions(layout: Layout, cardWidth: number, cardHeight: numbe
       bounds.bottom = Math.max(bounds.bottom, p.y);
     }
     return { members: [...adults, ...children].map(port => port.node.key), paths,
-      junction: { x, y }, bounds, married: union.married && adults.length > 1, bridge, marriageLabel };
+      junction: { x, y }, bounds, married: union.married && adults.length > 1, joined, bridge, marriageLabel };
   });
   separateCrossings(connectors);
   return { nodes, connectors };

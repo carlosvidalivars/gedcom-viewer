@@ -28,7 +28,7 @@ const ink = 0x282520;
 const muted = 0x5e5a52;
 const fontFamily = ['Manrope Variable', 'system-ui', 'sans-serif'];
 
-function style(fontSize: number, fontWeight: '500' | '700', lineHeight = 0) {
+function style(fontSize: number, fontWeight: '500' | '600' | '700', lineHeight = 0) {
   return new TextStyle({ fontFamily, fontSize, fontWeight, lineHeight, fill: 0xffffff });
 }
 
@@ -40,7 +40,12 @@ const compactNameStyle = style(compactNameSize, '700', compactLineHeight);
 export const compactFont = `700 ${compactNameSize}px "Manrope Variable", system-ui, sans-serif`;
 const detailsStyle = style(14, '500');
 const denseDetailsStyle = style(12, '500');
-const marriageStyle = style(15, '500', 18);
+const marriageHeaderHeight = 23;
+const marriageLineHeight = 20;
+const marriageDetailLineHeight = 18;
+const marriageBottomPadding = 9;
+const marriageStyle = style(16, '600', marriageLineHeight);
+const marriageDetailStyle = style(13.5, '500', marriageDetailLineHeight);
 const identifierStyle = style(11, '500');
 // Use the browser's text shaping for scripts that need it.
 const atlasText = /^[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}\p{Mark}\p{Number}\p{Punctuation}\p{Symbol}\s]+$/u;
@@ -103,24 +108,145 @@ export function compactName(name: string) {
   return wrapName(name, compactNameWidth, compactNameStyle);
 }
 
-export function marriageCaption(union: Union): MarriageCaption | undefined {
-  const values = [cardDate(union.marriageDate ?? ''), marriageLocality(union.marriagePlace ?? '')];
-  const lines = values.filter(value => value.trim()).map(value => ellipsis(value, 210, marriageStyle));
-  if (!lines.length) return;
-  const width = Math.max(...lines.map(line => measure(line, marriageStyle))) + 18;
-  return { lines, width: Math.ceil(width), height: lines.length * 18 + 10 };
+function drawAttachedTab(graphics: Graphics, left: number, top: number, right: number, bottom: number, radius: number) {
+  return graphics.moveTo(left, top)
+    .lineTo(right, top)
+    .lineTo(right, bottom - radius)
+    .quadraticCurveTo(right, bottom, right - radius, bottom)
+    .lineTo(left + radius, bottom)
+    .quadraticCurveTo(left, bottom, left, bottom - radius)
+    .closePath();
+}
+
+function drawAttachedInnerRule(graphics: Graphics, left: number, top: number, right: number, bottom: number, radius: number) {
+  return graphics.moveTo(left, top)
+    .lineTo(left, bottom - radius)
+    .quadraticCurveTo(left, bottom, left + radius, bottom)
+    .lineTo(right - radius, bottom)
+    .quadraticCurveTo(right, bottom, right, bottom - radius)
+    .lineTo(right, top);
+}
+
+function drawInterlockedRings(
+  graphics: Graphics,
+  cx: number,
+  cy: number,
+  radius: number,
+  fillColor: number,
+  primaryColor: number,
+  secondaryColor: number,
+  strokeWidth = 1.65,
+) {
+  const offset = radius * 0.68;
+  const leftX = cx - offset;
+  const rightX = cx + offset;
+  graphics.circle(leftX, cy, radius).stroke({ width: strokeWidth, color: primaryColor });
+  graphics.circle(rightX, cy, radius).stroke({ width: strokeWidth, color: secondaryColor });
+  // Weave the left ring over the right ring at the upper crossing.
+  const a0 = -1.25;
+  const a1 = -0.38;
+  const startX = leftX + radius * Math.cos(a0);
+  const startY = cy + radius * Math.sin(a0);
+  graphics.moveTo(startX, startY).arc(leftX, cy, radius, a0, a1)
+    .stroke({ width: strokeWidth * 2, color: fillColor });
+  graphics.moveTo(startX, startY).arc(leftX, cy, radius, a0, a1)
+    .stroke({ width: strokeWidth, color: primaryColor });
+}
+
+export function marriageCaption(union: Union, maxWidth = 364): MarriageCaption {
+  const values = [cardDate(union.marriageDate ?? ''), marriageLocality(union.marriagePlace ?? '')]
+    .map(value => value.trim()).filter(Boolean);
+  const summary = values.join(' · ') || 'Matrimonio';
+  const horizontalPadding = 34;
+  const textWidth = maxWidth - horizontalPadding;
+  const single = values.length < 2 || measure(summary, marriageStyle) <= textWidth;
+  const lines = single
+    ? [ellipsis(summary, textWidth, marriageStyle)]
+    : [ellipsis(values[0], textWidth, marriageStyle), ellipsis(values[1], textWidth, marriageDetailStyle)];
+  const contentWidth = Math.ceil(Math.max(
+    measure(lines[0], marriageStyle),
+    lines[1] ? measure(lines[1], marriageDetailStyle) : 0,
+  ));
+  const width = Math.min(maxWidth, Math.max(216, contentWidth + horizontalPadding));
+  const textHeight = marriageLineHeight + (lines.length > 1 ? marriageDetailLineHeight : 0);
+  return { lines, width, height: marriageHeaderHeight + textHeight + marriageBottomPadding };
+}
+
+export function drawMarriageMark(graphics: Graphics, x: number, y: number, color: number, joined: boolean) {
+  const highlighted = color === accent;
+  const fillColor = highlighted ? 0xeef4ec : 0xfcf6e8;
+  const borderColor = highlighted ? accent : 0xb39766;
+  const ringPrimary = highlighted ? accent : 0xb38a3e;
+  const ringSecondary = highlighted ? 0x4d745c : 0xc9a050;
+  const w = 30;
+  const h = 16;
+  const top = joined ? y - 1 : y - h / 2;
+  const cy = top + h / 2 + (joined ? 0.5 : 0);
+  if (joined) {
+    drawAttachedTab(graphics, x - w / 2, top, x + w / 2, top + h, 7)
+      .fill(fillColor)
+      .stroke({ width: highlighted ? 1.4 : 1.15, color: borderColor });
+  } else {
+    graphics.roundRect(x - w / 2, top, w, h, 8)
+      .fill(fillColor)
+      .stroke({ width: highlighted ? 1.4 : 1.15, color: borderColor });
+  }
+  drawInterlockedRings(graphics, x, cy, 4.1, fillColor, ringPrimary, ringSecondary, 1.35);
 }
 
 export function drawMarriageCaption(label: MarriageLabel, color: number) {
-  const { left, right, top, bottom, lines, stemFrom } = label;
+  const { left, right, top, bottom, lines, attached, stemFrom } = label;
   const x = (left + right) / 2;
+  const width = right - left;
+  const highlighted = color === accent;
+  const fillColor = highlighted ? 0xeef4ec : 0xfcf6e8;
+  const borderColor = highlighted ? accent : 0xb39766;
+  const ringPrimary = highlighted ? accent : 0xb38a3e;
+  const ringSecondary = highlighted ? 0x4d745c : 0xc9a050;
+  const innerRuleColor = highlighted ? accent : 0xc9ae7a;
   const base = new Graphics();
-  if (stemFrom !== undefined) base.moveTo(x, stemFrom).lineTo(x, top).stroke({ width: 1.4, color });
-  base.roundRect(left, top, right - left, bottom - top, 5)
-    .fill(0xfdfbf6).stroke({ width: 1.25, color });
+
+  if (stemFrom !== undefined) {
+    base.moveTo(x, stemFrom).lineTo(x, top).stroke({ width: 1.4, color });
+  }
+
+  if (attached) {
+    drawAttachedTab(base, left + 1, top + 1, right + 1, bottom + 3, 12)
+      .fill({ color: 0x282520, alpha: 0.065 });
+    drawAttachedTab(base, left, top - 2, right, bottom, 12)
+      .fill(fillColor)
+      .stroke({ width: highlighted ? 1.5 : 1.2, color: borderColor, alpha: highlighted ? 0.92 : 0.82 });
+    drawAttachedInnerRule(base, left + 4, top + 2, right - 4, bottom - 4, 9)
+      .stroke({ width: 0.9, color: innerRuleColor, alpha: highlighted ? 0.32 : 0.42 });
+  } else {
+    base.roundRect(left + 1, top + 3, width, bottom - top, 11)
+      .fill({ color: 0x282520, alpha: 0.06 });
+    base.roundRect(left, top, width, bottom - top, 11)
+      .fill(fillColor)
+      .stroke({ width: highlighted ? 1.5 : 1.2, color: borderColor, alpha: highlighted ? 0.92 : 0.82 });
+    base.roundRect(left + 3.5, top + 3.5, width - 7, bottom - top - 7, 8)
+      .stroke({ width: 0.85, color: innerRuleColor, alpha: highlighted ? 0.3 : 0.38 });
+  }
+
+  const ringY = top + 12;
+  const ruleGap = 16;
+  const ruleLength = Math.min(64, Math.max(0, width / 2 - ruleGap - 18));
+  if (ruleLength >= 10) {
+    base.moveTo(x - ruleGap - ruleLength, ringY).lineTo(x - ruleGap, ringY)
+      .moveTo(x + ruleGap, ringY).lineTo(x + ruleGap + ruleLength, ringY)
+      .stroke({ width: 1, color: ringPrimary, alpha: highlighted ? 0.45 : 0.42 });
+    base.circle(x - ruleGap, ringY, 1.3).fill({ color: ringPrimary, alpha: 0.55 });
+    base.circle(x + ruleGap, ringY, 1.3).fill({ color: ringPrimary, alpha: 0.55 });
+  }
+  drawInterlockedRings(base, x, ringY, 5.1, fillColor, ringPrimary, ringSecondary, 1.65);
+
   const captions = lines.map((line, index) => {
-    const caption = text(line, x, top + 5 + index * 18, marriageStyle);
-    caption.anchor.x = 0.5;
+    const isPrimary = index === 0;
+    const y = top + marriageHeaderHeight + (isPrimary ? marriageLineHeight / 2 : marriageLineHeight + marriageDetailLineHeight / 2);
+    const font = isPrimary ? marriageStyle : marriageDetailStyle;
+    const textColor = isPrimary ? (highlighted ? 0x243b2e : ink) : muted;
+    const caption = text(line, x, y, font, textColor);
+    caption.anchor.set(0.5);
     return caption;
   });
   return new Container({ children: [base, ...captions] });

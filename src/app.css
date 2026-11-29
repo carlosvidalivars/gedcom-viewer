@@ -133,7 +133,7 @@ h1 { flex: none; font: 700 17px/1.2 var(--font-display); letter-spacing: -.01em;
 .camera span { min-width: 39px; text-align: center; font-size: 11px; font-weight: 850; font-variant-numeric: tabular-nums; }
 .camera-rule { width: 1px; height: 21px; margin: 0 2px; background: var(--line); }
 .legend { display: flex; align-items: center; gap: 7px; padding: 7px 9px; font-size: 11px; white-space: nowrap; }
-.marriage-key { display: grid; place-items: center; width: 17px; height: 13px; flex: none; border: 1px solid #7a7368; border-radius: 3px; background: var(--white); color: #5e5a52; font: 800 12px/1 var(--font-sans); }
+.marriage-key { display: inline-grid; place-items: center; width: 22px; height: 14px; flex: none; border: 1px solid #b39766; border-radius: 7px; background: #fcf6e8; }
 .tree-message {
   position: absolute; pointer-events: none; inset: 20% 8%; display: flex; flex-direction: column; align-items: center;
   justify-content: center; text-align: center; gap: 10px; color: #48614e;

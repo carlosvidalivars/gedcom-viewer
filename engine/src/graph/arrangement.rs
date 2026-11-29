@@ -4,6 +4,8 @@ use super::Union;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 const COLUMN: f32 = 300.0;
+// Person cards are 258 units wide in the renderer.
+const MARRIED_COLUMN: f32 = 260.0;
 const FAMILY_GAP: f32 = 56.0;
 const CROSSING_COST: f64 = 180.0;
 
@@ -17,12 +19,16 @@ pub(super) fn positions(
     let mut groups = Groups::new(generations.len());
     let mut paths = Groups::new(generations.len());
     let mut partners = vec![Vec::new(); generations.len()];
-    for family in unions {
+    for family in unions
+        .iter()
+        .filter(|family| family.married)
+        .chain(unions.iter().filter(|family| !family.married))
+    {
         let mut by_generation = HashMap::new();
         for &adult in &family.adults {
             if let Some(first) = by_generation.insert(generations[adult], adult) {
                 groups.join(first, adult);
-                // Reserve adjacent slots first for unions nearest the focus.
+                // Reserve adjacent slots for marriages first, then by distance to the focus.
                 // A person can have at most two adjacent partners in a single row.
                 if partners[first].len() < 2
                     && partners[adult].len() < 2
@@ -200,7 +206,38 @@ pub(super) fn positions(
     if direct_ancestry {
         ancestry::pack_ancestors(&rows, &blocks, &links, &mut best);
     }
+    compact_married_partners(&blocks, unions, &mut best);
     best
+}
+
+fn compact_married_partners(blocks: &[Vec<usize>], unions: &[Union<'_>], x: &mut [f32]) {
+    let married: BTreeSet<_> = unions
+        .iter()
+        .filter(|family| family.married && family.adults.len() == 2)
+        .map(|family| {
+            let a = family.adults[0];
+            let b = family.adults[1];
+            (a.min(b), a.max(b))
+        })
+        .collect();
+    if married.is_empty() {
+        return;
+    }
+    for block in blocks {
+        let mut reduction = 0.0;
+        for (a, b) in block.iter().copied().zip(block.iter().copied().skip(1)) {
+            if married.contains(&(a.min(b), a.max(b))) {
+                reduction += COLUMN - MARRIED_COLUMN;
+            }
+            x[b] -= reduction;
+        }
+        // Shrinking around the existing center keeps neighboring households clear.
+        if reduction > 0.0 {
+            for &person in block {
+                x[person] += reduction / 2.0;
+            }
+        }
+    }
 }
 
 fn order_layer(

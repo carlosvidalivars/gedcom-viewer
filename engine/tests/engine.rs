@@ -299,7 +299,7 @@ fn deep_view_keeps_households_together_without_overlapping_cards() {
     positions.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
     for pair in positions.windows(2) {
         if pair[0].0 == pair[1].0 {
-            assert!(pair[1].1 - pair[0].1 >= 299.99);
+            assert!(pair[1].1 - pair[0].1 >= 259.99);
         }
     }
     let grandparents: Vec<_> = positions
@@ -326,7 +326,7 @@ fn a_focal_person_with_two_partners_sits_between_them() {
                 .unwrap()
         };
         assert_eq!(x("@I2@"), 0.0);
-        assert!((x("@I1@").abs() - 300.0).abs() < 0.01);
+        assert!((x("@I1@").abs() - 260.0).abs() < 0.01);
         assert!((x("@I14@").abs() - 300.0).abs() < 0.01);
         assert!(x("@I1@") * x("@I14@") < 0.0);
     }
@@ -895,4 +895,34 @@ fn descendant_links_keep_children_reached_at_different_depths() {
     let child = short["children"][0].as_u64().unwrap() as usize;
     assert_eq!(view["nodes"][child]["id"], "@child@");
     assert_eq!(short["children"], long["children"]);
+}
+
+#[test]
+fn adjacent_married_cards_share_a_narrow_gap_in_every_view() {
+    let gedcom = b"0 HEAD\n0 @child@ INDI\n1 NAME Child\n1 FAMC @parents@\n0 @a@ INDI\n1 NAME A\n1 FAMS @parents@\n1 FAMS @other@\n0 @b@ INDI\n1 NAME B\n1 FAMS @parents@\n0 @c@ INDI\n1 NAME C\n1 FAMS @other@\n0 @parents@ FAM\n1 HUSB @a@\n1 WIFE @b@\n1 MARR Y\n1 CHIL @child@\n0 @other@ FAM\n1 HUSB @a@\n1 WIFE @c@\n0 TRLR";
+    let tree = Tree::parse(gedcom).ok().unwrap();
+    for (root, mode) in [
+        ("@child@", "ancestors"),
+        ("@child@", "relatives"),
+        ("@a@", "descendants"),
+    ] {
+        let layout = json(&tree.layout(root, mode, 10, "{}", true).unwrap());
+        let nodes = layout["nodes"].as_array().unwrap();
+        let x = |id: &str| {
+            nodes.iter().find(|node| node["id"] == id).unwrap()["x"]
+                .as_f64()
+                .unwrap()
+        };
+        assert_eq!((x("@a@") - x("@b@")).abs(), 260.0, "{mode}");
+        if nodes.iter().any(|node| node["id"] == "@c@") {
+            assert_eq!((x("@a@") - x("@c@")).abs(), 300.0, "{mode}");
+        }
+        for (i, a) in nodes.iter().enumerate() {
+            for b in &nodes[i + 1..] {
+                if a["generation"] == b["generation"] {
+                    assert!((a["x"].as_f64().unwrap() - b["x"].as_f64().unwrap()).abs() >= 258.0);
+                }
+            }
+        }
+    }
 }

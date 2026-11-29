@@ -1,7 +1,7 @@
 import 'pixi.js/unsafe-eval';
 import { Application, CanvasSource, Container, Graphics, Sprite, Texture } from 'pixi.js';
 import { accent, cardH, cardW, compactFont, compactLineHeight, compactName,
-  compactNameWidth, drawMarriageCaption, drawPersonCard, generationColors, marriageCaption } from './person-card';
+  compactNameWidth, drawMarriageCaption, drawMarriageMark, drawPersonCard, generationColors, marriageCaption } from './person-card';
 import { createPortraitCache } from './portraits';
 import { displayName } from './format';
 import type { PortraitSource } from './photo-source';
@@ -89,7 +89,7 @@ function drawLinks(segments: Connector[], bounds: Bounds, selected: string,
   edges.stroke({ width: 1.4, color: lineColor, alpha: 0.85 });
   active.stroke({ width: 2.2, color: accent, alpha: 0.95 });
   const visible = new Set<MarriageLabel>();
-  for (const { junction, married, members, bridge, marriageLabel, bounds: segmentBounds } of segments) {
+  for (const { junction, married, joined, members, bridge, marriageLabel, bounds: segmentBounds } of segments) {
     const highlighted = members.includes(selected);
     const color = highlighted ? accent : lineColor;
     if (showCaptions && marriageLabel && intersects(bounds, marriageLabel)) {
@@ -107,14 +107,10 @@ function drawLinks(segments: Connector[], bounds: Bounds, selected: string,
       marks.roundRect(bridge.left - 1, bridge.y - bridgeHalfHeight, bridge.right - bridge.left + 2,
         2 * bridgeHalfHeight, 3).fill(palette.fill).stroke({ width: highlighted ? 2 : 1.5, color });
     }
-    if (!inside(bounds, junction.x, junction.y, 12)) continue;
+    if (!inside(bounds, junction.x, junction.y, 18)) continue;
     if (married) {
-      if (!bridge) marks.roundRect(junction.x - 9, junction.y - 6, 18, 12, 3)
-        .fill(0xfdfbf6).stroke({ width: 1.4, color });
-      for (const offset of [-2, 2]) {
-        marks.moveTo(junction.x - 3.5, junction.y + offset)
-          .lineTo(junction.x + 3.5, junction.y + offset).stroke({ width: 1.2, color });
-      }
+      if (showCaptions && marriageLabel) continue;
+      drawMarriageMark(marks, junction.x, junction.y, color, joined);
     } else marks.circle(junction.x, junction.y, 2.5).fill(color);
   }
   for (const [label, { view }] of labels) {
@@ -282,6 +278,7 @@ export async function createRenderer(host: HTMLElement, actions: {
     overview.visible = batched;
     world.visible = !batched;
     const detailed = camera.scale >= 0.52;
+    const showCaptions = camera.scale >= 0.30;
     const lifespan = camera.scale >= 0.3 && !detailed;
     const branchControls = camera.scale >= 0.63;
     const showPortraits = camera.scale >= 0.25;
@@ -289,9 +286,9 @@ export async function createRenderer(host: HTMLElement, actions: {
     const visiblePortraits = new Set<string>();
     if (batched) drawOverview(bounds, changing);
     else {
-      drawFadingLinks(bounds, changing, detailed);
+      drawFadingLinks(bounds, changing, showCaptions);
       connections.alpha = changing?.enterAlpha ?? 1;
-      if (connections.alpha > 0) drawLinks(segments, bounds, selected, links, detailed);
+      if (connections.alpha > 0) drawLinks(segments, bounds, selected, links, showCaptions);
       visitFrame(bounds, changing, (node, point, alpha) => {
         visible.add(node.key);
         const active = node.key === selected;
