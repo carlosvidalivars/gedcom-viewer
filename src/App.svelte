@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import { ArrowDown, ArrowUp, ChevronDown, CircleHelp, Crosshair, Expand, FolderOpen, GitBranch, GitFork, ImagePlus,
-    Maximize, Minus, Plus, RefreshCw, Search, Shrink, Trees, Users, X } from '@lucide/svelte';
+  import { ArrowDown, ArrowUp, ChevronDown, CircleHelp, Crosshair, EllipsisVertical, Expand, FolderOpen, GitBranch,
+    GitFork, ImagePlus, Maximize, Minus, Plus, RefreshCw, Search, Shrink, SlidersHorizontal, Trees, Users, X } from '@lucide/svelte';
   import PersonPanel from './components/PersonPanel.svelte';
   import RepositoryDialog from './components/RepositoryDialog.svelte';
   import { tokenStorage, credentialAccount, forgetToken, readToken, rememberToken } from './lib/credentials';
@@ -32,6 +32,8 @@
   let depth = $state(allGenerations);
   let branches = $state<Branches>({});
   let panel = $state(true);
+  let compact = $state(false);
+  let mobilePopover = $state<'view' | 'menu' | null>(null);
   let fullscreen = $state(false);
   let enterFullscreenButton: HTMLButtonElement;
   let exitFullscreenButton = $state<HTMLButtonElement>();
@@ -69,6 +71,7 @@
   let lastTreeClick = '';
   const selectedNode = $derived(layout?.nodes.find(node => node.key === selectionKey && node.id === selection)
     ?? layout?.nodes.find(node => node.id === selection));
+  const hasCustomView = $derived(mode !== initialMode || showSiblings || depth !== allGenerations);
   const modes = [{ value: 'ancestors', label: 'Ascendientes', icon: ArrowUp },
     { value: 'relatives', label: 'Familiares', icon: GitBranch },
     { value: 'descendants', label: 'Descendientes', icon: ArrowDown }] as const;
@@ -81,6 +84,14 @@
 
   onMount(() => {
     mounted = true;
+    const media = window.matchMedia('(max-width: 680px)');
+    compact = media.matches;
+    if (compact) panel = false;
+    const onMedia = (event: MediaQueryListEvent) => {
+      compact = event.matches;
+      if (!compact) mobilePopover = null;
+    };
+    media.addEventListener('change', onMedia);
     engine = connectEngine();
     import('./lib/renderer').then(({ createRenderer }) =>
       createRenderer(host, { select: selectFromTree, branch: toggleBranch, zoom: value => { zoom = value; } })
@@ -96,6 +107,7 @@
     void start();
     return () => {
       mounted = false;
+      media.removeEventListener('change', onMedia);
       clearTimeout(searchTimer);
       clearTimeout(blurTimer);
       engine.destroy();
@@ -182,7 +194,7 @@
     status = '';
     searching = false;
     diagnostics = false;
-    await Promise.all([updateLayout('fit'), select(data.root)]);
+    await Promise.all([updateLayout('fit'), select(data.root, false, false, undefined, !compact)]);
   }
 
   async function importFile(file?: File) {
@@ -210,14 +222,15 @@
     } catch (e) { if (ticket === layoutRequest && loaded === generation) error = describe(e); }
   }
 
-  async function select(id: string, pan = false, refocusIfHidden = false, key?: string) {
+  async function select(id: string, pan = false, refocusIfHidden = false, key?: string, openPanel = true) {
     lastTreeClick = '';
     const ticket = ++selectionRequest;
     const loaded = generation;
     selection = id;
     selectionKey = key;
     path = undefined;
-    panel = true;
+    if (openPanel) panel = true;
+    mobilePopover = null;
     renderer?.selection(selectedNode?.key ?? '', branches);
     if (refocusIfHidden && layout && !selectedNode) {
       focus = id;
@@ -228,6 +241,11 @@
       const next = await engine.request('details', { id });
       if (ticket === selectionRequest && loaded === generation) details = next;
     } catch (e) { if (ticket === selectionRequest && loaded === generation) error = describe(e); }
+  }
+
+  function closePanel() {
+    panel = false;
+    lastTreeClick = '';
   }
 
   function selectFromTree(node: TreeNode) {
@@ -243,6 +261,7 @@
 
   function refocus() {
     if (busy || !selection) return;
+    if (compact) panel = false;
     if (focus === selection) {
       renderer?.center(focus);
       return;
@@ -456,7 +475,14 @@
   }
 
   function fullscreenKeys(event: KeyboardEvent) {
-    if (event.key === 'Escape' && fullscreen && !githubDialog) {
+    if (event.key !== 'Escape' || githubDialog) return;
+    if (mobilePopover) {
+      event.preventDefault();
+      mobilePopover = null;
+    } else if (compact && panel) {
+      event.preventDefault();
+      closePanel();
+    } else if (fullscreen) {
       event.preventDefault();
       void toggleFullscreen();
     }
@@ -468,15 +494,15 @@
 
 <div class="shell" class:tree-fullscreen={fullscreen}>
   <header class="topbar">
-    <div class="wordmark"><span class="brand-icon"><Trees size={22} strokeWidth={1.65} /></span><span>Linaje</span></div>
+    <div class="wordmark"><span class="brand-icon"><Trees size={22} strokeWidth={1.65} /></span><span class="brand-name">Linaje</span></div>
     <div class="search-area">
       <div class="search-field">
         <Search size={18} />
-        <input aria-label="Buscar personas" placeholder="Buscar por nombre o identificador" bind:value={query}
+        <input aria-label="Buscar personas" placeholder={compact ? 'Buscar persona…' : 'Buscar por nombre o identificador'} bind:value={query}
           disabled={!stats || busy} oninput={onSearch} onkeydown={searchKeys} role="combobox"
           aria-autocomplete="list" aria-expanded={searching} aria-controls={searching ? 'person-results' : undefined}
           aria-activedescendant={searching && resultIndex >= 0 ? `person-option-${resultIndex}` : undefined}
-          onfocus={() => { if (query.trim()) onSearch(); }} onblur={() => { blurTimer = setTimeout(() => { searching = false; }, 170); }} />
+          onfocus={() => { mobilePopover = null; if (query.trim()) onSearch(); }} onblur={() => { blurTimer = setTimeout(() => { searching = false; }, 170); }} />
         {#if query}<button type="button" class="icon-button" aria-label="Borrar búsqueda" onclick={() => { query = ''; onSearch(); }}><X size={15} /></button>{/if}
       </div>
       {#if searching}
@@ -487,22 +513,97 @@
         </div>
       {/if}
     </div>
-    <div class="header-actions">
-      <input bind:this={fileInput} type="file" accept=".ged,.gedcom" class="sr-only" tabindex="-1" onchange={(event) => {
+    <input bind:this={fileInput} type="file" accept=".ged,.gedcom" class="sr-only" tabindex="-1" onchange={(event) => {
+      const input = event.currentTarget;
+      void importFile(input.files?.[0]);
+      input.value = '';
+    }} />
+    <input bind:this={photoInput} type="file" webkitdirectory multiple class="sr-only" tabindex="-1"
+      onchange={(event) => {
         const input = event.currentTarget;
-        void importFile(input.files?.[0]);
+        if (input.files?.length) photoFiles = Array.from(input.files);
         input.value = '';
       }} />
-      <input bind:this={photoInput} type="file" webkitdirectory multiple class="sr-only" tabindex="-1"
-        onchange={(event) => {
-          const input = event.currentTarget;
-          if (input.files?.length) photoFiles = Array.from(input.files);
-          input.value = '';
-        }} />
+    <div class="header-actions">
       <button class="secondary-button" type="button" disabled={busy} onclick={() => { githubError = ''; githubDialog = true; }}><GitFork size={17} /> <span>GitHub</span></button>
       <button class="primary-button" type="button" disabled={busy} onclick={() => fileInput.click()}><FolderOpen size={17} /> <span>Abrir GEDCOM</span></button>
     </div>
+    <div class="mobile-actions">
+      <button type="button" class="icon-button mobile-action-btn" class:active={mobilePopover === 'view'} class:has-dot={hasCustomView}
+        aria-label="Opciones de vista" aria-expanded={mobilePopover === 'view'} title="Opciones de vista"
+        onclick={() => { mobilePopover = mobilePopover === 'view' ? null : 'view'; }}><SlidersHorizontal size={18} /></button>
+      <button type="button" class="icon-button mobile-action-btn" class:active={mobilePopover === 'menu'} class:has-dot={Boolean(stats?.warningCount)}
+        aria-label="Menú del árbol" aria-expanded={mobilePopover === 'menu'} title="Menú del árbol"
+        onclick={() => { mobilePopover = mobilePopover === 'menu' ? null : 'menu'; }}><EllipsisVertical size={18} /></button>
+    </div>
   </header>
+
+  {#if compact && mobilePopover}
+    <div class="popover-backdrop" role="presentation" onclick={() => { mobilePopover = null; }}></div>
+    <div class="mobile-popover" role="dialog" aria-label={mobilePopover === 'view' ? 'Opciones de vista' : 'Menú del árbol'}>
+      {#if mobilePopover === 'view'}
+        <div class="popover-section">
+          <span class="popover-label">Vista del árbol</span>
+          <div class="modes popover-modes" role="group" aria-label="Tipo de árbol">
+            {#each modes as item (item.value)}
+              <button type="button" class:active={mode === item.value} aria-pressed={mode === item.value} disabled={!stats || busy} onclick={() => setMode(item.value)}>
+                <item.icon size={15} /> <span>{item.label}</span>
+              </button>
+            {/each}
+          </div>
+        </div>
+        <div class="popover-row">
+          {#if mode === 'relatives'}
+            <button class="depth siblings-toggle" type="button" aria-label="Mostrar hermanos" aria-pressed={showSiblings} disabled={!stats || busy}
+              onclick={() => { showSiblings = !showSiblings; void updateLayout(); }}><Users size={15} /> Hermanos</button>
+          {/if}
+          <label class="depth"><span>Niveles</span><select aria-label="Niveles de expansión" bind:value={depth} disabled={!stats || busy} onchange={() => updateLayout()}>
+            <option value={allGenerations}>Todos</option>
+            {#each [...new Set([1, 2, 3, 4, 6, 10, 20, 64, depth])].filter(level => level > 0).sort((a, b) => a - b) as levels}
+              <option value={levels}>{levels}</option>
+            {/each}
+          </select><ChevronDown size={13} /></label>
+        </div>
+        <div class="popover-footer">
+          <span class="popover-meta">{layout?.nodes.length ?? 0} en vista</span>
+          <button class="secondary-button popover-compact-btn" type="button" disabled={!layout || Boolean(graphicsError)}
+            onclick={() => { mobilePopover = null; void toggleFullscreen(); }}><Expand size={15} /> Pantalla completa</button>
+        </div>
+      {:else}
+        <div class="popover-section">
+          <div class="popover-source-row">
+            <div class="popover-source-text">
+              <strong>{source}</strong>
+              {#if stats}<small>{stats.people.toLocaleString('es')} personas · {stats.families.toLocaleString('es')} familias</small>{/if}
+            </div>
+            {#if context}
+              <button type="button" class="icon-button" aria-label="Sincronizar de nuevo" title="Sincronizar de nuevo" disabled={busy}
+                onclick={() => { mobilePopover = null; void refresh(); }}><RefreshCw size={16} /></button>
+            {:else if localTree}
+              <button type="button" class="icon-button" aria-label="Añadir carpeta de fotos" title="Añadir carpeta de fotos" disabled={busy}
+                onclick={() => { mobilePopover = null; photoInput.click(); }}><ImagePlus size={16} /></button>
+            {/if}
+          </div>
+        </div>
+        <div class="popover-actions">
+          <button class="secondary-button" type="button" disabled={busy}
+            onclick={() => { mobilePopover = null; githubError = ''; githubDialog = true; }}><GitFork size={16} /> GitHub</button>
+          <button class="primary-button" type="button" disabled={busy}
+            onclick={() => { mobilePopover = null; fileInput.click(); }}><FolderOpen size={16} /> Abrir GEDCOM</button>
+        </div>
+        {#if status}
+          <p class="popover-status">{status}</p>
+        {/if}
+        {#if stats?.warningCount}
+          <details class="popover-warnings">
+            <summary><CircleHelp size={15} /> {stats.warningCount} {stats.warningCount === 1 ? 'advertencia' : 'advertencias'}</summary>
+            <ul>{#each stats.warnings as warning}<li>{warning}</li>{/each}</ul>
+            {#if stats.warningCount > stats.warnings.length}<p>Se muestran las primeras {stats.warnings.length}.</p>{/if}
+          </details>
+        {/if}
+      {/if}
+    </div>
+  {/if}
 
   <main>
     <div class="title-row">
@@ -555,14 +656,15 @@
 
         {#if layout?.truncated}<div class="tree-warning">La vista alcanzó 12.000 tarjetas. Reduce los niveles o cambia la persona central.</div>{/if}
         {#if !panel && stats}<button class="show-panel secondary-button" type="button" onclick={() => { panel = true; }}>Mostrar ficha</button>{/if}
+        {#if compact && busy}<div class="mobile-busy" aria-live="polite">Procesando…</div>{/if}
 
         <div class="tree-bottom">
           <div class="legend"><span class="marriage-key" aria-hidden="true">=</span><span>Matrimonio</span><span class="legend-divider"></span><span>{layout?.nodes.length ?? 0} en vista</span></div>
           <div class="camera" role="group" aria-label="Controles del árbol">
-            <button type="button" class="icon-button" title="Alejar" aria-label="Alejar" onclick={() => renderer?.zoom(1 / 1.2)}><Minus size={16} /></button>
-            <span>{zoom}%</span>
-            <button type="button" class="icon-button" title="Acercar" aria-label="Acercar" onclick={() => renderer?.zoom(1.2)}><Plus size={16} /></button>
-            <div class="camera-rule"></div>
+            <button type="button" class="icon-button camera-zoom" title="Alejar" aria-label="Alejar" onclick={() => renderer?.zoom(1 / 1.2)}><Minus size={16} /></button>
+            <span class="camera-zoom">{zoom}%</span>
+            <button type="button" class="icon-button camera-zoom" title="Acercar" aria-label="Acercar" onclick={() => renderer?.zoom(1.2)}><Plus size={16} /></button>
+            <div class="camera-rule camera-zoom"></div>
             <button type="button" class="icon-button" title="Ajustar a la vista" aria-label="Ajustar a la vista" onclick={() => renderer?.fit()}><Maximize size={16} /></button>
             <button type="button" class="icon-button" title="Volver al centro" aria-label="Volver al centro" onclick={() => renderer?.center(focus)}><Crosshair size={17} /></button>
           </div>
@@ -570,9 +672,10 @@
       </div>
 
       {#if panel}
+        {#if compact}<div class="sheet-backdrop" role="presentation" onclick={closePanel}></div>{/if}
         {#key (details?.id ?? '') + ':' + (context?.commit ?? '') + ':' + Boolean(context?.token)}
           <PersonPanel {details} root={focus} node={selectedNode} flags={(Object.keys(branches[selectedNode?.key ?? ''] ?? {}) as Direction[])} {context} {path}
-            select={(id) => void select(id, true, true)} focus={refocus} branch={(direction) => { if (selectedNode) toggleBranch(selectedNode.key, direction); }} {calculate} close={() => { panel = false; }} />
+            select={(id) => void select(id, true, true)} focus={refocus} branch={(direction) => { if (selectedNode) toggleBranch(selectedNode.key, direction); }} {calculate} close={closePanel} />
         {/key}
       {/if}
     </div>

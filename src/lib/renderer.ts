@@ -421,7 +421,9 @@ export async function createRenderer(host: HTMLElement, actions: {
   function fit(duration = 250) {
     const box = treeBounds;
     if (!box) return;
-    const scale = clamp(Math.min((width - 52) / (box.right - box.left), (height - 122) / (box.bottom - box.top)), 0.00003, 1.15);
+    const padX = width <= 680 ? 28 : 52;
+    const padY = width <= 680 ? 56 : 122;
+    const scale = clamp(Math.min((width - padX) / (box.right - box.left), (height - padY) / (box.bottom - box.top)), 0.00003, 1.15);
     setCamera({ scale, x: width / 2 - scale * (box.left + box.right) / 2,
       y: height / 2 - scale * (box.top + box.bottom) / 2 }, duration);
   }
