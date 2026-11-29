@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
-  import { ArrowDown, ArrowUp, ChevronDown, CircleHelp, Crosshair, FolderOpen, GitBranch, GitFork, ImagePlus,
-    Maximize, Minus, Plus, RefreshCw, Search, Trees, Users, X } from '@lucide/svelte';
+  import { onMount, tick } from 'svelte';
+  import { ArrowDown, ArrowUp, ChevronDown, CircleHelp, Crosshair, Expand, FolderOpen, GitBranch, GitFork, ImagePlus,
+    Maximize, Minus, Plus, RefreshCw, Search, Shrink, Trees, Users, X } from '@lucide/svelte';
   import PersonPanel from './components/PersonPanel.svelte';
   import RepositoryDialog from './components/RepositoryDialog.svelte';
   import { tokenStorage, credentialAccount, forgetToken, readToken, rememberToken } from './lib/credentials';
@@ -32,6 +32,9 @@
   let depth = $state(allGenerations);
   let branches = $state<Branches>({});
   let panel = $state(true);
+  let fullscreen = $state(false);
+  let enterFullscreenButton: HTMLButtonElement;
+  let exitFullscreenButton = $state<HTMLButtonElement>();
   let zoom = $state(100);
   let source = $state('Árbol de ejemplo');
   let status = $state('');
@@ -445,12 +448,25 @@
     dragging = false;
     void importFile(event.dataTransfer.files[0]);
   }
+
+  async function toggleFullscreen() {
+    fullscreen = !fullscreen;
+    await tick();
+    (fullscreen ? exitFullscreenButton : enterFullscreenButton)?.focus({ preventScroll: true });
+  }
+
+  function fullscreenKeys(event: KeyboardEvent) {
+    if (event.key === 'Escape' && fullscreen && !githubDialog) {
+      event.preventDefault();
+      void toggleFullscreen();
+    }
+  }
 </script>
 
 <svelte:window ondragenter={dragEnter} ondragleave={() => { dragCount = Math.max(0, dragCount - 1); if (!dragCount) dragging = false; }}
-  ondragover={(event) => { if (event.dataTransfer?.types.includes('Files')) event.preventDefault(); }} ondrop={drop} />
+  ondragover={(event) => { if (event.dataTransfer?.types.includes('Files')) event.preventDefault(); }} ondrop={drop} onkeydown={fullscreenKeys} />
 
-<div class="shell">
+<div class="shell" class:tree-fullscreen={fullscreen}>
   <header class="topbar">
     <div class="wordmark"><span class="brand-icon"><Trees size={22} strokeWidth={1.65} /></span><span>Linaje</span></div>
     <div class="search-area">
@@ -495,11 +511,17 @@
       {#if stats}
         <div class="stats"><Users size={18} /><span><strong>{stats.people.toLocaleString('es')}</strong> personas</span><span class="stat-divider"></span><span><strong>{stats.families.toLocaleString('es')}</strong> familias</span></div>
       {/if}
+      <button class="icon-button secondary-button fullscreen-enter" type="button" aria-label="Ver árbol a pantalla completa"
+        title="Ver árbol a pantalla completa" disabled={!layout || Boolean(graphicsError)} bind:this={enterFullscreenButton} onclick={toggleFullscreen}><Expand size={20} /></button>
     </div>
 
     <div class:has-panel={panel} class="workspace">
       <div class="tree-pane">
         <div class="canvas" bind:this={host}></div>
+        {#if fullscreen}
+          <button class="icon-button secondary-button fullscreen-exit" type="button" aria-label="Salir de pantalla completa"
+            title="Salir de pantalla completa" bind:this={exitFullscreenButton} onclick={toggleFullscreen}><Shrink size={20} /></button>
+        {/if}
         <div class="tree-top">
           <div class="modes" role="group" aria-label="Tipo de árbol">
             {#each modes as item (item.value)}

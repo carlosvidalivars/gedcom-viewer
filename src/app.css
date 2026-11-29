@@ -274,3 +274,19 @@ dialog h2 { font: 650 34px/1 var(--font-display); margin-bottom: 5px; }
 
 .token-status { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; color: var(--muted); font-size: 12px; }
 .token-status .secondary-button { min-height: 30px; }
+
+.fullscreen-enter { display: none; }
+.fullscreen-enter, .fullscreen-exit { width: 44px; min-height: 44px; padding: 0; }
+@media (max-width: 680px), (pointer: coarse) {
+  .fullscreen-enter { display: inline-grid; margin-inline-start: auto; }
+}
+.shell.tree-fullscreen { position: fixed; inset: 0; padding: 0; }
+.tree-fullscreen :is(.topbar, .title-row, .tree-top, .tree-bottom, .person-panel, .show-panel, footer, .diagnostics) { display: none; }
+.tree-fullscreen .workspace {
+  display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); min-height: 0; height: 100dvh; border: 0;
+}
+.tree-fullscreen .tree-pane { height: auto; }
+.tree-fullscreen .tree-warning { bottom: calc(12px + var(--safe-bottom)); }
+.fullscreen-exit {
+  position: absolute; z-index: 1; top: calc(12px + var(--safe-top)); right: calc(12px + var(--safe-right));
+}
