@@ -1,4 +1,4 @@
-use super::{COLUMN, FAMILY_GAP, Links, center, pack};
+use super::{COLUMN, FAMILY_GAP, Links, center};
 use std::collections::{BTreeMap, VecDeque};
 
 type Span = (f32, f32);
@@ -35,7 +35,7 @@ impl Contour {
     }
 }
 
-// Pack each older branch around its attachment to the child household.
+// Pack each older branch centered around its attachment to the child household.
 pub(super) fn pack_ancestors(
     rows: &BTreeMap<i32, Vec<usize>>,
     blocks: &[Vec<usize>],
@@ -82,24 +82,27 @@ pub(super) fn pack_ancestors(
                     .then_with(|| x[blocks[a][0]].total_cmp(&x[blocks[b][0]]))
             });
             let mut combined = Contour::default();
-            let mut total_shift = 0.0;
             for &(older, child) in &branches[id] {
                 let mut footprint = std::mem::take(&mut footprints[older]);
                 let target = x[child] - anchor;
                 let shift = target.max(combined.clearance_from(&footprint));
                 positions[older] = shift;
-                total_shift += shift - target;
                 footprint.offset += shift;
                 combined = combined.merge(footprint);
             }
-            if !branches[id].is_empty() {
-                let correction = total_shift / branches[id].len() as f32;
+            if let (Some(&(first_older, first_child)), Some(&(last_older, last_child))) =
+                (branches[id].first(), branches[id].last())
+            {
+                let target_mid = ((x[first_child] - anchor) + (x[last_child] - anchor)) / 2.0;
+                let actual_mid = (positions[first_older] + positions[last_older]) / 2.0;
+                let correction = actual_mid - target_mid;
                 combined.offset -= correction;
                 for &(older, _) in &branches[id] {
                     positions[older] -= correction;
                 }
             }
-            let half = (blocks[id].len() - 1) as f32 * COLUMN / 2.0;
+            let block = &blocks[id];
+            let half = (x[*block.last().unwrap()] - x[*block.first().unwrap()]).abs() / 2.0;
             combined
                 .rows
                 .push_front((-half - combined.offset, half - combined.offset));
@@ -107,7 +110,6 @@ pub(super) fn pack_ancestors(
         }
     }
 
-    let previous_reach = longest_link(links, x);
     let mut pending = vec![(root, center(&blocks[root], x).unwrap())];
     while let Some((id, anchor)) = pending.pop() {
         let before = center(&blocks[id], x).unwrap();
@@ -120,71 +122,114 @@ pub(super) fn pack_ancestors(
                 .map(|&(older, _)| (older, anchor + positions[older])),
         );
     }
-    let reach = longest_link(links, x);
-    if reach > previous_reach.max(COLUMN * 12.0) {
-        let mut adjusted = x.to_vec();
-        shorten_long_routes(rows, blocks, links, &mut adjusted);
-        if longest_link(links, &adjusted) < reach {
-            x.copy_from_slice(&adjusted);
-        }
-    }
 }
 
-fn longest_link(links: &Links<'_>, x: &[f32]) -> f32 {
-    links
-        .range(..0)
-        .flat_map(|(_, layer)| layer)
-        .map(|&(adults, child)| (center(adults, x).unwrap() - x[child]).abs())
-        .fold(0.0, f32::max)
-}
-
-fn shorten_long_routes(
+// Pack each descendant branch centered beneath its parent household while
+// keeping sibling birth order intact.
+pub(super) fn pack_descendants(
     rows: &BTreeMap<i32, Vec<usize>>,
     blocks: &[Vec<usize>],
     links: &Links<'_>,
     x: &mut [f32],
-) {
-    // A deep branch may push a sparse younger row too far out. Bring those
-    // positions closer to their links while retaining the contour's row order.
-    let rows: Vec<_> = rows
-        .range(..0)
-        .map(|(_, row)| {
-            let mut ordered = row.clone();
-            ordered.sort_by(|&a, &b| x[blocks[a][0]].total_cmp(&x[blocks[b][0]]));
-            ordered
-        })
-        .collect();
-    let anchor = x.to_vec();
-    let mut sums = vec![0.0; x.len()];
-    let mut weights = vec![0.0; x.len()];
-    let mut targets = vec![0.0; blocks.len()];
-    for _ in 0..8 {
-        weights.fill(1.5);
-        for (sum, &preferred) in sums.iter_mut().zip(&anchor) {
-            *sum = preferred * 1.5;
-        }
-        for (_, layer) in links.range(..0) {
-            for &(adults, child) in layer {
-                sums[child] += center(adults, x).unwrap();
-                weights[child] += 1.0;
-                for &adult in adults {
-                    sums[adult] += x[child] * 2.0;
-                    weights[adult] += 2.0;
-                }
-            }
-        }
-        for row in &rows {
-            for &id in row {
-                let block = &blocks[id];
-                let half = (block.len() - 1) as f32 * COLUMN / 2.0;
-                targets[id] = block
-                    .iter()
-                    .enumerate()
-                    .map(|(slot, &node)| sums[node] / weights[node] + half - slot as f32 * COLUMN)
-                    .sum::<f32>()
-                    / block.len() as f32;
-            }
-            pack(row, blocks, &targets, x);
+) -> bool {
+    if rows.range(1..).next().is_none() {
+        return true;
+    }
+    let Some(&[root]) = rows.get(&0).map(Vec::as_slice) else {
+        return false;
+    };
+    let mut block_of = vec![0; x.len()];
+    for (id, block) in blocks.iter().enumerate() {
+        for &person in block {
+            block_of[person] = id;
         }
     }
+
+    let mut attached = vec![None::<(usize, usize)>; blocks.len()];
+    // (child_block, parent_offset, left_child_offset, right_child_offset, sequence)
+    let mut branches: Vec<Vec<(usize, f32, f32, f32, usize)>> = vec![Vec::new(); blocks.len()];
+    let mut sequence = 0usize;
+    for (_, layer) in links.range(0..) {
+        for &(parents, child) in layer {
+            let parent_block = block_of[parents[0]];
+            let child_block = block_of[child];
+            let child_offset = x[child] - center(&blocks[child_block], x).unwrap();
+            match attached[child_block] {
+                None => {
+                    let parent_offset =
+                        center(parents, x).unwrap() - center(&blocks[parent_block], x).unwrap();
+                    let index = branches[parent_block].len();
+                    attached[child_block] = Some((parent_block, index));
+                    branches[parent_block].push((
+                        child_block,
+                        parent_offset,
+                        child_offset,
+                        child_offset,
+                        sequence,
+                    ));
+                    sequence += 1;
+                }
+                Some((owner, index)) if owner == parent_block => {
+                    let entry = &mut branches[owner][index];
+                    entry.2 = entry.2.min(child_offset);
+                    entry.3 = entry.3.max(child_offset);
+                }
+                Some(_) => {}
+            }
+        }
+    }
+    if rows
+        .range(1..)
+        .any(|(_, row)| row.iter().any(|&id| attached[id].is_none()))
+    {
+        return false;
+    }
+
+    let mut footprints: Vec<_> = (0..blocks.len()).map(|_| Contour::default()).collect();
+    let mut positions = vec![0.0; blocks.len()];
+    for (_, row) in rows.range(0..).rev() {
+        for &id in row {
+            branches[id].sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.4.cmp(&b.4)));
+            let mut combined = Contour::default();
+            for &(child_block, parent_offset, left_offset, right_offset, _) in &branches[id] {
+                let mut footprint = std::mem::take(&mut footprints[child_block]);
+                let child_mid = (left_offset + right_offset) / 2.0;
+                let target = parent_offset - child_mid;
+                let shift = target.max(combined.clearance_from(&footprint));
+                positions[child_block] = shift;
+                footprint.offset += shift;
+                combined = combined.merge(footprint);
+            }
+            if let (Some(&first), Some(&last)) = (branches[id].first(), branches[id].last()) {
+                let first_x = positions[first.0] + first.2;
+                let last_x = positions[last.0] + last.3;
+                let target_mid = (first.1 + last.1) / 2.0;
+                let correction = (first_x + last_x) / 2.0 - target_mid;
+                combined.offset -= correction;
+                for &(child_block, _, _, _, _) in &branches[id] {
+                    positions[child_block] -= correction;
+                }
+            }
+            let block = &blocks[id];
+            let half = (x[*block.last().unwrap()] - x[*block.first().unwrap()]).abs() / 2.0;
+            combined
+                .rows
+                .push_front((-half - combined.offset, half - combined.offset));
+            footprints[id] = combined;
+        }
+    }
+
+    let mut pending = vec![(root, center(&blocks[root], x).unwrap())];
+    while let Some((id, anchor)) = pending.pop() {
+        let before = center(&blocks[id], x).unwrap();
+        for &person in &blocks[id] {
+            x[person] += anchor - before;
+        }
+        pending.extend(
+            branches[id]
+                .iter()
+                .map(|&(child_block, _, _, _, _)| (child_block, anchor + positions[child_block])),
+        );
+    }
+    true
 }

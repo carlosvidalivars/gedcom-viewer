@@ -218,19 +218,31 @@ pub(super) fn positions(
         }
         consider(&x, &rows);
     }
+    if !direct_ancestry {
+        align_descendant_blocks(
+            &mut rows,
+            &blocks,
+            &block_of,
+            &sibling_order,
+            links.range(..0),
+            &mut best,
+        );
+    }
+    compact_married_partners(&blocks, unions, &mut best);
     if direct_ancestry {
         ancestry::pack_ancestors(&rows, &blocks, &links, &mut best);
     }
-    let first_parent_row = if direct_ancestry { 0 } else { i32::MIN };
-    align_descendant_blocks(
-        &mut rows,
-        &blocks,
-        &block_of,
-        &sibling_order,
-        links.range(first_parent_row..),
-        &mut best,
-    );
-    compact_married_partners(&blocks, unions, &mut best);
+    if !ancestry::pack_descendants(&rows, &blocks, &links, &mut best) {
+        align_descendant_blocks(
+            &mut rows,
+            &blocks,
+            &block_of,
+            &sibling_order,
+            links.range(0..),
+            &mut best,
+        );
+        compact_married_partners(&blocks, unions, &mut best);
+    }
     best
 }
 
@@ -249,10 +261,13 @@ fn compact_married_partners(blocks: &[Vec<usize>], unions: &[Union<'_>], x: &mut
     }
     for block in blocks {
         let mut reduction = 0.0;
-        for (a, b) in block.iter().copied().zip(block.iter().copied().skip(1)) {
+        let mut prev_x = x[block[0]];
+        for (&a, &b) in block.iter().zip(block.iter().skip(1)) {
+            let current_x = x[b];
             if married.contains(&(a.min(b), a.max(b))) {
-                reduction += COLUMN - MARRIED_COLUMN;
+                reduction += (current_x - prev_x - MARRIED_COLUMN).max(0.0);
             }
+            prev_x = current_x;
             x[b] -= reduction;
         }
         // Shrinking around the existing center keeps neighboring households clear.

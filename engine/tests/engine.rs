@@ -1020,3 +1020,167 @@ fn siblings_follow_birth_order_even_with_their_own_households() {
         }
     }
 }
+
+#[test]
+fn wide_asymmetric_ancestry_centers_every_couple_between_husband_and_wife_branches() {
+    // Build a deep, wide paternal side (6 full generations = 63 people) alongside
+    // a smaller maternal branch with a couple (husband, wife) whose own parents
+    // must remain centered: husband's parents on the left, wife's on the right.
+    let mut gedcom = String::from("0 HEAD\n");
+    let mut add_person = |id: &str| {
+        gedcom.push_str(&format!("0 @{id}@ INDI\n1 NAME {id}\n"));
+    };
+
+    add_person("focus");
+    for i in 1..63 {
+        add_person(&format!("p{i}"));
+    }
+    add_person("maternal_parent");
+    add_person("maternal_gf");
+    add_person("maternal_gm");
+    add_person("luis");
+    add_person("victoriana");
+    add_person("luis_father");
+    add_person("luis_mother");
+    add_person("vict_father");
+    add_person("vict_mother");
+
+    let mut next_family = 0usize;
+    let mut add_family = |husb: &str, wife: &str, child: &str| {
+        let fam = next_family;
+        next_family += 1;
+        gedcom.push_str(&format!(
+            "0 @F{fam}@ FAM\n1 HUSB @{husb}@\n1 WIFE @{wife}@\n1 MARR Y\n1 CHIL @{child}@\n"
+        ));
+    };
+
+    add_family("p1", "maternal_parent", "focus");
+    for child in 1..31 {
+        add_family(
+            &format!("p{}", child * 2),
+            &format!("p{}", child * 2 + 1),
+            &format!("p{child}"),
+        );
+    }
+    add_family("maternal_gf", "maternal_gm", "maternal_parent");
+    add_family("luis", "victoriana", "maternal_gm");
+    add_family("luis_father", "luis_mother", "luis");
+    add_family("vict_father", "vict_mother", "victoriana");
+    gedcom.push_str("0 TRLR\n");
+
+    let tree = Tree::parse(gedcom.as_bytes()).ok().unwrap();
+    for mode in ["ancestors", "relatives"] {
+        let layout = json(&tree.layout("@focus@", mode, 0, "{}", false).unwrap());
+        let nodes = layout["nodes"].as_array().unwrap();
+        let x = |id: &str| {
+            nodes.iter().find(|node| node["id"] == id).unwrap()["x"]
+                .as_f64()
+                .unwrap()
+        };
+        let luis = x("@luis@");
+        let victoriana = x("@victoriana@");
+        let couple_center = (luis + victoriana) / 2.0;
+        let luis_parents = (x("@luis_father@") + x("@luis_mother@")) / 2.0;
+        let vict_parents = (x("@vict_father@") + x("@vict_mother@")) / 2.0;
+        assert!(
+            luis_parents < luis && victoriana < vict_parents,
+            "{mode}: luis_parents={luis_parents}, luis={luis}, victoriana={victoriana}, vict_parents={vict_parents}"
+        );
+        assert!(
+            ((luis_parents + vict_parents) / 2.0 - couple_center).abs() < 0.01,
+            "{mode}: couple_center={couple_center}, parents_mid={}",
+            (luis_parents + vict_parents) / 2.0
+        );
+    }
+}
+
+#[test]
+fn descendant_branches_center_parents_over_their_children() {
+    let gedcom = "\
+0 HEAD
+0 @root@ INDI
+1 NAME Root
+0 @spouse@ INDI
+1 NAME Spouse
+0 @older@ INDI
+1 NAME Older
+1 BIRT
+2 DATE 1970
+0 @older_partner@ INDI
+1 NAME Older Partner
+0 @younger@ INDI
+1 NAME Younger
+1 BIRT
+2 DATE 1975
+0 @younger_partner@ INDI
+1 NAME Younger Partner
+0 @a1@ INDI
+1 NAME A1
+1 BIRT
+2 DATE 1995
+0 @a2@ INDI
+1 NAME A2
+1 BIRT
+2 DATE 1997
+0 @a3@ INDI
+1 NAME A3
+1 BIRT
+2 DATE 1999
+0 @a4@ INDI
+1 NAME A4
+1 BIRT
+2 DATE 2001
+0 @b1@ INDI
+1 NAME B1
+1 BIRT
+2 DATE 2000
+0 @f0@ FAM
+1 HUSB @root@
+1 WIFE @spouse@
+1 MARR Y
+1 CHIL @older@
+1 CHIL @younger@
+0 @f1@ FAM
+1 HUSB @older@
+1 WIFE @older_partner@
+1 MARR Y
+1 CHIL @a1@
+1 CHIL @a2@
+1 CHIL @a3@
+1 CHIL @a4@
+0 @f2@ FAM
+1 HUSB @younger@
+1 WIFE @younger_partner@
+1 MARR Y
+1 CHIL @b1@
+0 TRLR
+";
+    let tree = Tree::parse(gedcom.as_bytes()).ok().unwrap();
+    for mode in ["descendants", "relatives"] {
+        let layout = json(&tree.layout("@root@", mode, 0, "{}", false).unwrap());
+        let nodes = layout["nodes"].as_array().unwrap();
+        let x = |id: &str| {
+            nodes.iter().find(|node| node["id"] == id).unwrap()["x"]
+                .as_f64()
+                .unwrap()
+        };
+        let older_couple = (x("@older@") + x("@older_partner@")) / 2.0;
+        let older_children_mid = (x("@a1@") + x("@a4@")) / 2.0;
+        assert!(
+            (older_couple - older_children_mid).abs() < 0.01,
+            "{mode}: older_couple={older_couple}, older_children_mid={older_children_mid}"
+        );
+        let younger_couple = (x("@younger@") + x("@younger_partner@")) / 2.0;
+        assert!(
+            (younger_couple - x("@b1@")).abs() < 0.01,
+            "{mode}: younger_couple={younger_couple}, b1={}",
+            x("@b1@")
+        );
+        let root_couple = (x("@root@") + x("@spouse@")) / 2.0;
+        let root_children_mid = (x("@older@") + x("@younger@")) / 2.0;
+        assert!(
+            (root_couple - root_children_mid).abs() < 0.01,
+            "{mode}: root_couple={root_couple}, root_children_mid={root_children_mid}"
+        );
+    }
+}
