@@ -124,9 +124,9 @@ h1 { flex: none; font: 700 17px/1.2 var(--font-display); letter-spacing: -.01em;
 .modes .active, .modes .active:hover:not(:disabled) { color: var(--accent-ink); background: var(--accent-soft); }
 .depth { min-height: 38px; padding: 0 9px; display: flex; align-items: center; gap: 7px; font-size: 12px; white-space: nowrap; }
 .tree-options { display: flex; align-items: center; gap: 7px; }
-.siblings-toggle { font-weight: 740; }
-.siblings-toggle:hover:not(:disabled) { background: var(--hover-warm); }
-.siblings-toggle[aria-pressed="true"] { color: var(--accent-ink); background: var(--accent-soft); border-color: var(--accent-border); }
+.siblings-toggle, .hybrid-toggle { font-weight: 740; }
+.siblings-toggle:hover:not(:disabled), .hybrid-toggle:hover:not(:disabled) { background: var(--hover-warm); }
+.siblings-toggle[aria-pressed="true"], .hybrid-toggle[aria-pressed="true"] { color: var(--accent-ink); background: var(--accent-soft); border-color: var(--accent-border); }
 .depth select { appearance: none; text-align: center; font-weight: 800; min-width: 24px; }
 .depth-prefix { color: var(--muted); }
 .camera { display: flex; align-items: center; padding: 3px; gap: 2px; white-space: nowrap; }
@@ -241,15 +241,14 @@ dialog h2 { font: 650 34px/1 var(--font-display); margin-bottom: 5px; }
 .dialog-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: 8px; margin-top: 14px; }
 .inline-error { display: block; color: #85362e; margin-top: 6px; font-size: 12px; }
 
-@container tree (max-width: 560px) {
-  .siblings-toggle { position: absolute; top: 48px; right: 0; min-height: 33px; }
+@container tree (max-width: 660px) {
+  .tree-top { flex-wrap: wrap; }
+  .tree-options { margin-inline-start: auto; }
 }
 @container tree (max-width: 420px) {
   .modes button svg { display: none; }
 }
 @container tree (max-width: 360px) {
-  .tree-options { position: absolute; top: 48px; right: 0; }
-  .tree-options .siblings-toggle { position: static; }
   .tree-options .depth { min-height: 33px; }
 }
 @media (max-width: 820px) {
@@ -305,7 +304,7 @@ dialog h2 { font: 650 34px/1 var(--font-display); margin-bottom: 5px; }
   .popover-modes button svg { display: none; }
   .popover-row { display: flex; align-items: center; gap: 8px; }
   .popover-row .depth { flex: 1; justify-content: space-between; min-height: 36px; position: static; }
-  .popover-row .siblings-toggle { justify-content: center; }
+  .popover-row .siblings-toggle, .popover-row .hybrid-toggle { justify-content: center; }
   .popover-footer {
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
     padding-top: 8px; border-top: 1px solid var(--line);

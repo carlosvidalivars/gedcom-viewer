@@ -29,6 +29,7 @@
   const allGenerations = 0;
   let mode = $state<Mode>(initialMode);
   let showSiblings = $state(false);
+  let hybrid = $state(false);
   let depth = $state(allGenerations);
   let branches = $state<Branches>({});
   let panel = $state(true);
@@ -71,7 +72,7 @@
   let lastTreeClick = '';
   const selectedNode = $derived(layout?.nodes.find(node => node.key === selectionKey && node.id === selection)
     ?? layout?.nodes.find(node => node.id === selection));
-  const hasCustomView = $derived(mode !== initialMode || showSiblings || depth !== allGenerations);
+  const hasCustomView = $derived(mode !== initialMode || showSiblings || hybrid || depth !== allGenerations);
   const modes = [{ value: 'ancestors', label: 'Ascendientes', icon: ArrowUp },
     { value: 'relatives', label: 'Familiares', icon: GitBranch },
     { value: 'descendants', label: 'Descendientes', icon: ArrowDown }] as const;
@@ -98,6 +99,7 @@
     ).then(result => {
       if (!mounted) { result.destroy(); return; }
       renderer = result;
+      renderer.setHybrid(hybrid);
       renderer.photoSource(portraitSource(context, photoFiles));
       if (layout) {
         renderer.scene(layout);
@@ -300,8 +302,24 @@
     if (busy || mode === value) return;
     lastTreeClick = '';
     mode = value;
+    if (value === 'descendants' && hybrid) {
+      hybrid = false;
+      renderer?.setHybrid(false);
+    }
     branches = {};
     void updateLayout('fit');
+  }
+
+  function toggleHybrid() {
+    if (busy) return;
+    lastTreeClick = '';
+    hybrid = !hybrid;
+    renderer?.setHybrid(hybrid);
+    if (hybrid && mode === 'descendants') {
+      mode = 'relatives';
+      branches = {};
+      void updateLayout('fit');
+    }
   }
 
   function onSearch() {
@@ -553,10 +571,21 @@
           </div>
         </div>
         <div class="popover-row">
+          <button class="depth hybrid-toggle" type="button" aria-label="Vista híbrida" aria-pressed={hybrid} disabled={!stats || busy}
+            onclick={toggleHybrid}>
+            <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+              <path d="M2 10.5 A6 6 0 0 1 14 10.5 Z" />
+              <path d="M5 10.5 A3 3 0 0 1 11 10.5" />
+              <path d="M8 10.5 V13.5 M5 13.5 H11" />
+            </svg>
+            Vista híbrida
+          </button>
           {#if mode === 'relatives'}
             <button class="depth siblings-toggle" type="button" aria-label="Mostrar hermanos" aria-pressed={showSiblings} disabled={!stats || busy}
               onclick={() => { showSiblings = !showSiblings; void updateLayout(); }}><Users size={15} /> Hermanos</button>
           {/if}
+        </div>
+        <div class="popover-row">
           <label class="depth"><span>Niveles</span><select aria-label="Niveles de expansión" bind:value={depth} disabled={!stats || busy} onchange={() => updateLayout()}>
             <option value={allGenerations}>Todos</option>
             {#each [...new Set([1, 2, 3, 4, 6, 10, 20, 64, depth])].filter(level => level > 0).sort((a, b) => a - b) as levels}
@@ -632,6 +661,16 @@
             {/each}
           </div>
           <div class="tree-options">
+            <button class="depth hybrid-toggle" type="button" aria-label="Vista híbrida" aria-pressed={hybrid} disabled={!stats || busy}
+              title="Mostrar ascendientes en semicírculo"
+              onclick={toggleHybrid}>
+              <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+                <path d="M2 10.5 A6 6 0 0 1 14 10.5 Z" />
+                <path d="M5 10.5 A3 3 0 0 1 11 10.5" />
+                <path d="M8 10.5 V13.5 M5 13.5 H11" />
+              </svg>
+              <span>Vista híbrida</span>
+            </button>
             {#if mode === 'relatives'}
               <button class="depth siblings-toggle" type="button" aria-label="Mostrar hermanos" aria-pressed={showSiblings} disabled={!stats || busy}
                 onclick={() => { showSiblings = !showSiblings; void updateLayout(); }}><Users size={15} /> Hermanos</button>

@@ -4,6 +4,8 @@ import { accent, cardH, cardW, compactFont, compactLineHeight, compactName,
   compactNameWidth, drawMarriageCaption, drawMarriageMark, drawPersonCard, generationColors, marriageCaption } from './person-card';
 import { createPortraitCache } from './portraits';
 import { displayName } from './format';
+import { buildHybridLayout, drawHybridFan, drawOverviewFan, hitHybridFan } from './hybrid-fan';
+import type { HybridFan } from './hybrid-fan';
 import type { PortraitSource } from './photo-source';
 import { bridgeHalfHeight, routeUnions } from './tree-routing';
 import type { Bounds, Connector, MarriageLabel, Point } from './tree-routing';
@@ -172,13 +174,18 @@ export async function createRenderer(host: HTMLElement, actions: {
   const overviewTexture = new Texture({ source: overviewSource, dynamic: true });
   const overview = new Sprite(overviewTexture);
   const overviewNames = new Map<string, ReturnType<typeof compactName>>();
+  const fanLayer = new Container();
   const cards = new Container();
   const world = new Container();
-  world.addChild(oldConnections, connections, cards);
+  world.addChild(oldConnections, connections, fanLayer, cards);
   application.stage.addChild(world, overview);
   const views = new Map<string, { container: Container; style: string }>();
   const portraits = createPortraitCache(schedule);
   const rows = new Map<number, TreeNode[]>();
+  let hybridMode = false;
+  let rawLayout: Layout | undefined;
+  let fan: HybridFan | undefined;
+  let fanView: { container: Container; style: string } | undefined;
   let segments: Connector[] = [];
   let nodes: TreeNode[] = [];
   let treeBounds: Bounds | undefined;
@@ -289,6 +296,24 @@ export async function createRenderer(host: HTMLElement, actions: {
       drawFadingLinks(bounds, changing, showCaptions);
       connections.alpha = changing?.enterAlpha ?? 1;
       if (connections.alpha > 0) drawLinks(segments, bounds, selected, links, showCaptions);
+      if (fan) {
+        const fanDetails = camera.scale >= 0.32;
+        const fanStyle = `${selected}|${focusKey}|${fanDetails}`;
+        if (fanView?.style !== fanStyle) {
+          fanView?.container.destroy({ children: true });
+          const container = drawHybridFan(fan, selected, focusKey, fanDetails);
+          fanLayer.addChild(container);
+          fanView = { container, style: fanStyle };
+        }
+        fanLayer.visible = true;
+        fanLayer.alpha = changing?.enterAlpha ?? 1;
+      } else {
+        if (fanView) {
+          fanView.container.destroy({ children: true });
+          fanView = undefined;
+        }
+        fanLayer.visible = false;
+      }
       visitFrame(bounds, changing, (node, point, alpha) => {
         visible.add(node.key);
         const active = node.key === selected;
@@ -350,6 +375,7 @@ export async function createRenderer(host: HTMLElement, actions: {
       }
     }
     drawOverviewLinks(context, segments, bounds, x, y, scale, changing?.enterAlpha ?? 1);
+    if (fan) drawOverviewFan(context, fan, selected, x, y, scale);
 
     let generation: number | undefined;
     visitFrame(bounds, changing, (node, point, alpha) => {
@@ -360,7 +386,7 @@ export async function createRenderer(host: HTMLElement, actions: {
       context.globalAlpha = alpha;
       context.fillRect(x + point.x * scale - cardWidth / 2, y + point.y * scale - cardHeight / 2, cardWidth, cardHeight);
     });
-    if (selectedNode) {
+    if (selectedNode && !fan?.byKey.has(selectedNode.key)) {
       const pose = changing ? nodePose(selectedNode, changing) : { ...selectedNode, alpha: 1 };
       if (inside(bounds, pose.x, pose.y)) {
         context.globalAlpha = pose.alpha;
@@ -432,9 +458,10 @@ export async function createRenderer(host: HTMLElement, actions: {
 
   function center(key: string, at?: number) {
     const node = nodes.find(n => n.key === key);
-    if (!node) return;
+    const target = node ? { x: node.x, y: node.y } : fan?.byKey.get(key)?.centroid;
+    if (!target) return;
     const scale = Math.max(0.72, camera.scale);
-    setCamera({ scale, x: width / 2 - node.x * scale, y: height / 2 - node.y * scale },
+    setCamera({ scale, x: width / 2 - target.x * scale, y: height / 2 - target.y * scale },
       at === undefined ? 250 : focusDuration, at === undefined ? easeOut : easeInOut, at);
   }
 
@@ -462,6 +489,10 @@ export async function createRenderer(host: HTMLElement, actions: {
       }
       if (!result && dx <= cardW / 2 && Math.abs(dy) <= cardH / 2) result = { node };
     }, false);
+    if (!result && fan) {
+      const wedgeNode = hitHybridFan(fan, x, y);
+      if (wedgeNode) result = { node: wedgeNode };
+    }
     return result;
   }
 
@@ -603,56 +634,76 @@ export async function createRenderer(host: HTMLElement, actions: {
   application.renderer.resize(width, height);
   camera.x = width / 2; camera.y = height / 2;
 
+  function applyScene(layout: Layout, view: 'fit' | 'focus' | 'keep' = 'fit') {
+    rawLayout = layout;
+    const hybrid = hybridMode ? buildHybridLayout(layout) : { fan: undefined, lowerLayout: layout };
+    const routed = routeUnions(hybrid.lowerLayout, cardW, cardH, marriageCaption);
+    const now = performance.now();
+    const hasPrevious = nodes.length > 0;
+    if (view === 'keep') {
+      const node = nodes.find(node => node.key === selected);
+      const current = focusFrame(now);
+      const before = node && current ? nodePose(node, current) : node;
+      const after = routed.nodes.find(node => node.key === selected);
+      if (before && after && inside(viewport(), before.x, before.y)) {
+        motion = undefined;
+        camera.x += (before.x - after.x) * camera.scale;
+        camera.y += (before.y - after.y) * camera.scale;
+      }
+    }
+    transition = view === 'focus' && hasPrevious && !reducedMotion.matches
+      ? beginFocus(routed.nodes, now) : undefined;
+    fan = hybrid.fan;
+    if (fanView) {
+      fanView.container.destroy({ children: true });
+      fanView = undefined;
+    }
+    nodes = routed.nodes;
+    selectedNode = nodes.find(node => node.key === selected) ?? fan?.byKey.get(selected)?.node;
+    focusKey = nodes[0]?.key ?? '';
+    segments = routed.connectors;
+    for (const { container } of views.values()) container.destroy({ children: true });
+    views.clear();
+    overviewNames.clear();
+    overviewFrame = undefined;
+    rows.clear();
+    const box = { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity };
+    for (const node of nodes) {
+      box.left = Math.min(box.left, node.x - cardW / 2);
+      box.right = Math.max(box.right, node.x + cardW / 2);
+      box.top = Math.min(box.top, node.y - cardH / 2);
+      box.bottom = Math.max(box.bottom, node.y + cardH / 2);
+      const row = rows.get(node.y) ?? [];
+      row.push(node);
+      rows.set(node.y, row);
+    }
+    if (fan) {
+      box.left = Math.min(box.left, fan.bounds.left);
+      box.right = Math.max(box.right, fan.bounds.right);
+      box.top = Math.min(box.top, fan.bounds.top);
+      box.bottom = Math.max(box.bottom, fan.bounds.bottom);
+    }
+    for (const { marriageLabel: label } of segments) {
+      if (!label) continue;
+      box.left = Math.min(box.left, label.left);
+      box.right = Math.max(box.right, label.right);
+      box.top = Math.min(box.top, label.top);
+      box.bottom = Math.max(box.bottom, label.bottom);
+    }
+    treeBounds = nodes.length ? box : undefined;
+    for (const row of rows.values()) row.sort((a, b) => a.x - b.x);
+    if (view === 'focus') center(focusKey, now);
+    if (view === 'fit') fit(hasPrevious ? 250 : 0);
+    schedule();
+  }
+
   return {
     fit, zoom, center,
-    scene(layout: Layout, view: 'fit' | 'focus' | 'keep' = 'fit') {
-      const routed = routeUnions(layout, cardW, cardH, marriageCaption);
-      const now = performance.now();
-      const hasPrevious = nodes.length > 0;
-      if (view === 'keep') {
-        const node = nodes.find(node => node.key === selected);
-        const current = focusFrame(now);
-        const before = node && current ? nodePose(node, current) : node;
-        const after = routed.nodes.find(node => node.key === selected);
-        if (before && after && inside(viewport(), before.x, before.y)) {
-          motion = undefined;
-          camera.x += (before.x - after.x) * camera.scale;
-          camera.y += (before.y - after.y) * camera.scale;
-        }
-      }
-      transition = view === 'focus' && hasPrevious && !reducedMotion.matches
-        ? beginFocus(routed.nodes, now) : undefined;
-      nodes = routed.nodes;
-      selectedNode = nodes.find(node => node.key === selected);
-      focusKey = nodes[0]?.key ?? '';
-      segments = routed.connectors;
-      for (const { container } of views.values()) container.destroy({ children: true });
-      views.clear();
-      overviewNames.clear();
-      overviewFrame = undefined;
-      rows.clear();
-      const box = { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity };
-      for (const node of nodes) {
-        box.left = Math.min(box.left, node.x - cardW / 2);
-        box.right = Math.max(box.right, node.x + cardW / 2);
-        box.top = Math.min(box.top, node.y - cardH / 2);
-        box.bottom = Math.max(box.bottom, node.y + cardH / 2);
-        const row = rows.get(node.y) ?? [];
-        row.push(node);
-        rows.set(node.y, row);
-      }
-      for (const { marriageLabel: label } of segments) {
-        if (!label) continue;
-        box.left = Math.min(box.left, label.left);
-        box.right = Math.max(box.right, label.right);
-        box.top = Math.min(box.top, label.top);
-        box.bottom = Math.max(box.bottom, label.bottom);
-      }
-      treeBounds = nodes.length ? box : undefined;
-      for (const row of rows.values()) row.sort((a, b) => a.x - b.x);
-      if (view === 'focus') center(focusKey, now);
-      if (view === 'fit') fit(hasPrevious ? 250 : 0);
-      schedule();
+    scene: applyScene,
+    setHybrid(enabled: boolean) {
+      if (hybridMode === enabled) return;
+      hybridMode = enabled;
+      if (rawLayout) applyScene(rawLayout, 'fit');
     },
     photoSource(source: PortraitSource) {
       for (const { container } of views.values()) container.destroy({ children: true });
@@ -662,7 +713,7 @@ export async function createRenderer(host: HTMLElement, actions: {
     },
     selection(key: string, flags: Branches) {
       selected = key;
-      selectedNode = nodes.find(node => node.key === key);
+      selectedNode = nodes.find(node => node.key === key) ?? fan?.byKey.get(key)?.node;
       collapsed = flags;
       schedule();
     },
