@@ -1184,3 +1184,59 @@ fn descendant_branches_center_parents_over_their_children() {
         );
     }
 }
+
+#[test]
+fn generational_offset_places_children_below_parents_while_keeping_anchored_spouse() {
+    // Common ancestor @root@ has two branches of unequal depth:
+    // - Short branch: @root@ -> @gil@ (1) -> @josef@ (2)
+    // - Long branch:  @root@ -> @manuel@ (1) -> @rosa@ (2) -> @gracia@ (should be 3, not 2!)
+    // @josef@ marries @gracia@; they have child @juan@ (should be 4) married to @joaquina@ (4).
+    let mut input = String::from("0 HEAD\n");
+    for person in [
+        "root", "gil", "manuel", "josef", "rosa", "joseph", "gracia", "juan", "joaquina",
+    ] {
+        input.push_str(&format!("0 @{person}@ INDI\n1 NAME {person}\n"));
+    }
+    input.push_str(
+        "0 @f_root@ FAM\n1 HUSB @root@\n1 CHIL @gil@\n1 CHIL @manuel@\n\
+         0 @f_gil@ FAM\n1 HUSB @gil@\n1 CHIL @josef@\n\
+         0 @f_manuel@ FAM\n1 HUSB @manuel@\n1 CHIL @rosa@\n\
+         0 @f_rosa@ FAM\n1 WIFE @rosa@\n1 HUSB @joseph@\n1 MARR Y\n1 CHIL @gracia@\n\
+         0 @f_couple@ FAM\n1 HUSB @josef@\n1 WIFE @gracia@\n1 MARR Y\n1 CHIL @juan@\n\
+         0 @f_juan@ FAM\n1 HUSB @juan@\n1 WIFE @joaquina@\n1 MARR Y\n0 TRLR\n",
+    );
+    let tree = Tree::parse(input.as_bytes()).ok().unwrap();
+    let view = json(
+        &tree
+            .layout("@root@", "descendants", 0, "{}", false)
+            .unwrap(),
+    );
+    let nodes = view["nodes"].as_array().unwrap();
+    let generation_of = |id: &str| {
+        nodes.iter().find(|n| n["id"] == id).unwrap()["generation"]
+            .as_i64()
+            .unwrap()
+    };
+    assert_eq!(generation_of("@root@"), 0);
+    assert_eq!(generation_of("@josef@"), 2);
+    assert_eq!(generation_of("@rosa@"), 2);
+    assert_eq!(generation_of("@gracia@"), 3);
+    assert_eq!(generation_of("@juan@"), 4);
+    assert_eq!(generation_of("@joaquina@"), 4);
+    for union in view["unions"].as_array().unwrap() {
+        let max_adult = union["adults"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| nodes[i.as_u64().unwrap() as usize]["generation"].as_i64().unwrap())
+            .max();
+        if let Some(max_adult) = max_adult {
+            for child in union["children"].as_array().unwrap() {
+                let child_gen = nodes[child.as_u64().unwrap() as usize]["generation"]
+                    .as_i64()
+                    .unwrap();
+                assert!(child_gen > max_adult, "child_gen={child_gen} <= max_adult={max_adult}");
+            }
+        }
+    }
+}

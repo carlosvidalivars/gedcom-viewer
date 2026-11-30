@@ -258,6 +258,16 @@ function findRiserX(nodesByRow: Map<number, TreeNode[]>, cardWidth: number, colu
   return x;
 }
 
+function isClearX(nodesByRow: Map<number, TreeNode[]>, cardWidth: number, x: number, toRow: number, fromRow: number) {
+  const halfW = cardWidth / 2 + 6;
+  for (let g = toRow; g <= fromRow; g++) {
+    for (const node of nodesByRow.get(g) ?? []) {
+      if (x > node.x - halfW && x < node.x + halfW) return false;
+    }
+  }
+  return true;
+}
+
 function separateCrossings(connectors: Connector[]) {
   type Vertical = { x: number; top: number; bottom: number; family: Connector };
   const bandHeight = 128;
@@ -410,9 +420,27 @@ export function routeUnions(layout: Layout, cardWidth: number, cardHeight: numbe
     const x = trunks.get(route)!;
     const row = adults.reduce((bottom, port) => Math.max(bottom, port.node.generation), -Infinity);
     let parent: Bus | undefined;
+    const adultJogs = new Map<Port, { jog: Bus; dropX: number }>();
     if (adults.length && kind === 'bus') {
-      parent = { left: Math.min(adultSpan.left, x), right: Math.max(adultSpan.right, x), row, lane: 0,
-        origin: x, attachments: adults.map(port => port.x) };
+      const attachments: number[] = [];
+      let left = x;
+      let right = x;
+      for (const adult of adults) {
+        let dropX = adult.x;
+        if (adult.node.generation < row && !isClearX(nodesByRow, cardWidth, adult.x, adult.node.generation + 1, row)) {
+          dropX = findRiserX(nodesByRow, cardWidth, columns, row, adult.node.generation + 1, adult.x, { left: x, right: x });
+          const jog: Bus = {
+            left: Math.min(adult.x, dropX), right: Math.max(adult.x, dropX),
+            row: adult.node.generation, lane: 0, origin: dropX, attachments: [adult.x],
+          };
+          corridorAt(adult.node.generation).adult.push(jog);
+          adultJogs.set(adult, { jog, dropX });
+        }
+        attachments.push(dropX);
+        left = Math.min(left, dropX);
+        right = Math.max(right, dropX);
+      }
+      parent = { left, right, row, lane: 0, origin: x, attachments };
       corridorAt(row).adult.push(parent);
     }
     let captionLane: CaptionLane | undefined;
@@ -472,7 +500,7 @@ export function routeUnions(layout: Layout, cardWidth: number, cardHeight: numbe
         dedicatedDetour = true;
       }
     }
-    return { route, x, parent, branches, detour, dedicatedDetour, adultSpan, captionLane };
+    return { route, x, parent, adultJogs, branches, detour, dedicatedDetour, adultSpan, captionLane };
   });
 
   let firstRow = 0;
@@ -528,7 +556,7 @@ export function routeUnions(layout: Layout, cardWidth: number, cardHeight: numbe
       : 0);
     return below + bus.lane * laneSpacing;
   };
-  const connectors: Connector[] = planned.map(({ route, x, parent, branches, detour, dedicatedDetour, adultSpan, captionLane }) => {
+  const connectors: Connector[] = planned.map(({ route, x, parent, adultJogs, branches, detour, dedicatedDetour, adultSpan, captionLane }) => {
     const { adults, children, union, kind } = route;
     const joined = kind === 'joined';
     const bridge: Bridge | undefined = kind === 'bridge' ? {
@@ -558,7 +586,17 @@ export function routeUnions(layout: Layout, cardWidth: number, cardHeight: numbe
     if (parent) {
       pushPath([{ x: parent.left, y }, { x: parent.right, y }], unionUncertain);
       for (const adult of adults) {
-        pushPath([{ x: adult.x, y: rowY(adult.node.generation) + halfCard }, { x: adult.x, y }], unionUncertain);
+        const startY = rowY(adult.node.generation) + halfCard;
+        const entry = adultJogs.get(adult);
+        if (entry) {
+          const { jog, dropX } = entry;
+          const jogY = rowY(jog.row) + halfCard + laneMargin + rowBands.get(jog.row)!.joinedHeight + jog.lane * laneSpacing;
+          pushPath([{ x: adult.x, y: startY }, { x: adult.x, y: jogY }], unionUncertain);
+          pushPath([{ x: jog.left, y: jogY }, { x: jog.right, y: jogY }], unionUncertain);
+          pushPath([{ x: dropX, y: jogY }, { x: dropX, y }], unionUncertain);
+        } else {
+          pushPath([{ x: adult.x, y: startY }, { x: adult.x, y }], unionUncertain);
+        }
       }
     }
     let top = y;

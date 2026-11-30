@@ -217,7 +217,75 @@ impl<'a> Branches<'a> {
             }
             slot += 1;
         }
+        view.relax_generations();
         view
+    }
+
+    fn relax_generations(&mut self) {
+        let count = self.nodes.len();
+        if count <= 1 {
+            return;
+        }
+        let mut has_parent = vec![false; count];
+        for union in &self.unions {
+            for &child in &union.children {
+                has_parent[child] = true;
+            }
+        }
+        // Married-in partners with no parents of their own follow a shifted spouse
+        // so descendant couples stay on the same row, while partners anchored to
+        // their own parents remain on their parent-determined row.
+        let is_free_partner: Vec<bool> = (0..count)
+            .map(|slot| slot != 0 && !has_parent[slot] && self.nodes[slot].generation >= 0)
+            .collect();
+
+        let initial: Vec<i32> = self.nodes.iter().map(|node| node.generation).collect();
+        let max_passes = count.min(64);
+        for _ in 0..max_passes {
+            let mut changed = false;
+            for union in &self.unions {
+                if let Some(max_parent) = union
+                    .adults
+                    .iter()
+                    .map(|&adult| self.nodes[adult].generation)
+                    .max()
+                {
+                    let min_child = max_parent + 1;
+                    for &child in &union.children {
+                        if self.nodes[child].generation < min_child {
+                            self.nodes[child].generation = min_child;
+                            changed = true;
+                        }
+                    }
+                }
+                if union.adults.len() > 1 {
+                    let shifted_max = union
+                        .adults
+                        .iter()
+                        .filter(|&&adult| self.nodes[adult].generation > initial[adult])
+                        .map(|&adult| self.nodes[adult].generation)
+                        .max();
+                    if let Some(target) = shifted_max {
+                        for &adult in &union.adults {
+                            if is_free_partner[adult] && self.nodes[adult].generation < target {
+                                self.nodes[adult].generation = target;
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+
+        let root_shift = self.nodes[0].generation;
+        if root_shift != 0 {
+            for node in &mut self.nodes {
+                node.generation -= root_shift;
+            }
+        }
     }
 
     fn within_depth(&self, distance: usize) -> bool {
