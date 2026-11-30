@@ -22,7 +22,7 @@ export type Connector = {
 type Port = { node: TreeNode; x: number; toward: number };
 type Lane = Span & { row: number; lane: number };
 type Bus = Lane & { origin: number; attachments: number[] };
-type ChildBus = Bus & { ports: Port[] };
+type ChildBus = Bus & { ports: Port[]; riserX?: number };
 type CaptionLane = Lane & { caption: MarriageCaption };
 type Corridor = { adult: Bus[]; child: Bus[]; joinedCaptions: CaptionLane[]; captions: CaptionLane[] };
 type Route = {
@@ -154,7 +154,108 @@ function spaceTrunks(routes: Route[], cardWidth: number) {
       positions.set(route, x);
     }
   }
-  return positions;
+  return { positions, columns };
+}
+
+function columnFree(columns: Map<number, Column[]>, x: number, first: number, last: number) {
+  const bucket = Math.floor(x / laneSpacing);
+  for (let i = bucket - 1; i <= bucket + 1; i++) {
+    if (columns.get(i)?.some(other => first <= other.last && other.first <= last &&
+      Math.abs(x - other.x) < laneSpacing)) return false;
+  }
+  return true;
+}
+
+function reserveColumn(columns: Map<number, Column[]>, x: number, first: number, last: number) {
+  const bucket = Math.floor(x / laneSpacing);
+  const occupants = columns.get(bucket) ?? [];
+  occupants.push({ x, first, last });
+  columns.set(bucket, occupants);
+}
+
+function findRiserX(nodesByRow: Map<number, TreeNode[]>, cardWidth: number, columns: Map<number, Column[]>,
+  fromRow: number, toRow: number, fromX: number, targetSpan: Span) {
+  const targetX = Math.max(targetSpan.left, Math.min(targetSpan.right, fromX));
+  const lo = Math.min(fromX, targetX);
+  const hi = Math.max(fromX, targetX);
+  const halfW = cardWidth / 2;
+
+  function pick(pad: number) {
+    const blocked: Span[] = [];
+    for (let g = toRow; g <= fromRow; g++) {
+      for (const node of nodesByRow.get(g) ?? []) {
+        blocked.push({ left: node.x - halfW - pad, right: node.x + halfW + pad });
+      }
+    }
+    blocked.sort((a, b) => a.left - b.left || a.right - b.right);
+    const merged: Span[] = [];
+    for (const interval of blocked) {
+      const prev = merged[merged.length - 1];
+      if (prev && interval.left <= prev.right) prev.right = Math.max(prev.right, interval.right);
+      else merged.push({ ...interval });
+    }
+    const gaps: Span[] = [];
+    if (!merged.length) {
+      gaps.push({ left: -Infinity, right: Infinity });
+    } else {
+      gaps.push({ left: -Infinity, right: merged[0].left });
+      for (let i = 0; i + 1 < merged.length; i++) {
+        gaps.push({ left: merged[i].right, right: merged[i + 1].left });
+      }
+      gaps.push({ left: merged[merged.length - 1].right, right: Infinity });
+    }
+
+    let bestX = fromX;
+    let bestBacktrack = Infinity;
+    let bestDist = Infinity;
+    const toward = targetX <= fromX ? -1 : 1;
+    for (const gap of gaps) {
+      let base: number;
+      let backtrack: number;
+      if (gap.right >= lo && gap.left <= hi) {
+        const subL = Math.max(gap.left, lo);
+        const subR = Math.min(gap.right, hi);
+        base = Math.max(subL, Math.min(subR, fromX));
+        backtrack = 0;
+      } else if (gap.right < lo) {
+        base = gap.right;
+        backtrack = 2 * (lo - gap.right);
+      } else {
+        base = gap.left;
+        backtrack = 2 * (gap.left - hi);
+      }
+      let candidate = base;
+      if (!columnFree(columns, candidate, toRow, fromRow)) {
+        let found: number | undefined;
+        for (let step = laneSpacing; step <= 24 * laneSpacing; step += laneSpacing) {
+          const a = base + toward * step;
+          if (a >= gap.left && a <= gap.right && columnFree(columns, a, toRow, fromRow)) {
+            found = a;
+            break;
+          }
+          const b = base - toward * step;
+          if (b >= gap.left && b <= gap.right && columnFree(columns, b, toRow, fromRow)) {
+            found = b;
+            break;
+          }
+        }
+        if (found === undefined) continue;
+        candidate = found;
+        backtrack = candidate < lo ? 2 * (lo - candidate) : candidate > hi ? 2 * (candidate - hi) : 0;
+      }
+      const dist = Math.abs(candidate - fromX);
+      if (backtrack < bestBacktrack - 1e-3 || (Math.abs(backtrack - bestBacktrack) <= 1e-3 && dist < bestDist)) {
+        bestBacktrack = backtrack;
+        bestDist = dist;
+        bestX = candidate;
+      }
+    }
+    return bestBacktrack < Infinity ? bestX : undefined;
+  }
+
+  const x = pick(laneSpacing) ?? pick(6) ?? fromX;
+  reserveColumn(columns, x, toRow, fromRow);
+  return x;
 }
 
 function separateCrossings(connectors: Connector[]) {
@@ -287,7 +388,14 @@ export function routeUnions(layout: Layout, cardWidth: number, cardHeight: numbe
   });
   spacePorts(adultPorts, cardWidth);
   spacePorts(childPorts, cardWidth);
-  const trunks = spaceTrunks(routes, cardWidth);
+  const { positions: trunks, columns } = spaceTrunks(routes, cardWidth);
+
+  const nodesByRow = new Map<number, TreeNode[]>();
+  for (const node of layout.nodes) {
+    const group = nodesByRow.get(node.generation) ?? [];
+    group.push(node);
+    nodesByRow.set(node.generation, group);
+  }
 
   const corridors = new Map<number, Corridor>();
   function corridorAt(row: number) {
@@ -315,20 +423,56 @@ export function routeUnions(layout: Layout, cardWidth: number, cardHeight: numbe
     }
     const childRows = new Map<number, Port[]>();
     for (const child of children) {
-      const row = child.node.generation - 1;
-      const ports = childRows.get(row) ?? [];
+      const childRow = child.node.generation - 1;
+      const ports = childRows.get(childRow) ?? [];
       ports.push(child);
-      childRows.set(row, ports);
+      childRows.set(childRow, ports);
     }
     const branches: ChildBus[] = [];
-    for (const [row, ports] of childRows) {
-      const { left, right } = span(ports);
-      const bus = { left: Math.min(left, x), right: Math.max(right, x), row, lane: 0, ports,
-        origin: x, attachments: ports.map(port => port.x) };
-      branches.push(bus);
-      corridorAt(row).child.push(bus);
+    let sameCorridorBranch: ChildBus | undefined;
+    const riserXs: number[] = [];
+    for (const [childRow, ports] of childRows) {
+      const portSpan = span(ports);
+      if (adults.length && childRow < row) {
+        // Exit downwards from parents into their lower corridor, then rise through a clear gap.
+        const riserX = findRiserX(nodesByRow, cardWidth, columns, row, childRow + 1, x, portSpan);
+        const bus: ChildBus = {
+          left: Math.min(portSpan.left, riserX), right: Math.max(portSpan.right, riserX),
+          row: childRow, lane: 0, ports, origin: riserX, attachments: ports.map(port => port.x), riserX,
+        };
+        branches.push(bus);
+        corridorAt(childRow).child.push(bus);
+        riserXs.push(riserX);
+      } else {
+        const bus: ChildBus = {
+          left: Math.min(portSpan.left, x), right: Math.max(portSpan.right, x),
+          row: childRow, lane: 0, ports, origin: x, attachments: ports.map(port => port.x),
+        };
+        branches.push(bus);
+        corridorAt(childRow).child.push(bus);
+        if (childRow === row) sameCorridorBranch = bus;
+      }
     }
-    return { route, x, parent, branches, adultSpan, captionLane };
+    let detour: Bus | undefined;
+    let dedicatedDetour = false;
+    if (riserXs.length) {
+      if (sameCorridorBranch) {
+        for (const riserX of riserXs) {
+          sameCorridorBranch.left = Math.min(sameCorridorBranch.left, riserX);
+          sameCorridorBranch.right = Math.max(sameCorridorBranch.right, riserX);
+          sameCorridorBranch.attachments.push(riserX);
+        }
+        detour = sameCorridorBranch;
+      } else {
+        detour = {
+          left: Math.min(x, ...riserXs), right: Math.max(x, ...riserXs),
+          row, lane: 0, origin: x, attachments: riserXs,
+        };
+        corridorAt(row).child.push(detour);
+        dedicatedDetour = true;
+      }
+    }
+    return { route, x, parent, branches, detour, dedicatedDetour, adultSpan, captionLane };
   });
 
   let firstRow = 0;
@@ -340,7 +484,9 @@ export function routeUnions(layout: Layout, cardWidth: number, cardHeight: numbe
     baseY.set(node.generation, node.y);
   }
   const extra = new Map<number, number>();
-  const rowBands = new Map<number, { joinedHeight: number; joinedPitch: number; adultHeight: number; captionPitch: number }>();
+  const rowBands = new Map<number, {
+    joinedHeight: number; joinedPitch: number; adultHeight: number; captionPitch: number; captionLanes: number;
+  }>();
   const captionPitch = (captions: CaptionLane[]) =>
     captions.reduce((height, lane) => Math.max(height, lane.caption.height + 8), 0);
   for (const [row, corridor] of corridors) {
@@ -354,7 +500,7 @@ export function routeUnions(layout: Layout, cardWidth: number, cardHeight: numbe
     const fallbackPitch = captionPitch(corridor.captions);
     const joinedHeight = joinedLanes * joinedPitch;
     const adultHeight = adultLanes * laneSpacing;
-    rowBands.set(row, { joinedHeight, joinedPitch, adultHeight, captionPitch: fallbackPitch });
+    rowBands.set(row, { joinedHeight, joinedPitch, adultHeight, captionPitch: fallbackPitch, captionLanes });
     const upper = baseY.get(row);
     const lower = baseY.get(row + 1);
     if (upper === undefined || lower === undefined) continue;
@@ -374,8 +520,15 @@ export function routeUnions(layout: Layout, cardWidth: number, cardHeight: numbe
   const rowY = (row: number) => baseY.get(row)! + offsets.get(row)!;
   const nodes = layout.nodes.map(node => ({ ...node, y: rowY(node.generation) }));
   const halfCard = cardHeight / 2;
-  const bendAt = (bus: Bus) => rowY(bus.row + 1) - halfCard - laneMargin - bus.lane * laneSpacing;
-  const connectors: Connector[] = planned.map(({ route, x, parent, branches, adultSpan, captionLane }) => {
+  const bendAt = (bus: Bus) => {
+    if (baseY.has(bus.row + 1)) return rowY(bus.row + 1) - halfCard - laneMargin - bus.lane * laneSpacing;
+    const band = rowBands.get(bus.row);
+    const below = rowY(bus.row) + halfCard + laneMargin + (band
+      ? band.joinedHeight + band.adultHeight + (band.captionLanes ? band.captionLanes * band.captionPitch + laneSpacing : 0)
+      : 0);
+    return below + bus.lane * laneSpacing;
+  };
+  const connectors: Connector[] = planned.map(({ route, x, parent, branches, detour, dedicatedDetour, adultSpan, captionLane }) => {
     const { adults, children, union, kind } = route;
     const joined = kind === 'joined';
     const bridge: Bridge | undefined = kind === 'bridge' ? {
@@ -410,11 +563,25 @@ export function routeUnions(layout: Layout, cardWidth: number, cardHeight: numbe
     }
     let top = y;
     let bottom = y;
+    const detourY = detour ? bendAt(detour) : undefined;
+    if (detour && detourY !== undefined) {
+      bottom = Math.max(bottom, detourY);
+      if (dedicatedDetour) {
+        const upwardPorts = branches.filter(b => b.riserX !== undefined).flatMap(b => b.ports);
+        const detourUncertain = unionUncertain
+          || (upwardPorts.length > 0 && upwardPorts.every(c => uncertainChildKeys.has(c.node.key)));
+        pushPath([{ x: detour.left, y: detourY }, { x: detour.right, y: detourY }], detourUncertain);
+      }
+    }
     for (const bus of branches) {
       const bend = bendAt(bus);
-      top = Math.min(top, bend);
-      bottom = Math.max(bottom, bend);
       const allUncertain = unionUncertain || (bus.ports.length > 0 && bus.ports.every(c => uncertainChildKeys.has(c.node.key)));
+      if (bus.riserX !== undefined && detourY !== undefined) {
+        pushPath([{ x: bus.riserX, y: bend }, { x: bus.riserX, y: detourY }], allUncertain);
+      } else {
+        top = Math.min(top, bend);
+        bottom = Math.max(bottom, bend);
+      }
       pushPath([{ x: bus.left, y: bend }, { x: bus.right, y: bend }], allUncertain);
       for (const child of bus.ports) {
         const childDashed = unionUncertain || uncertainChildKeys.has(child.node.key);
