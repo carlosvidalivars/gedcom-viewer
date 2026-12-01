@@ -1,6 +1,6 @@
 import { BitmapText, CanvasTextMetrics, Container, Graphics, Text, TextStyle } from 'pixi.js';
 import { displayName, life } from './format';
-import { accent, cardH, generationColors } from './person-card';
+import { accent, cardH, cardOutlineBaseWidth, cardOutlineColor, generationColors } from './person-card';
 import type { Bounds, Point } from './tree-routing';
 import type { Layout, TreeNode } from './types';
 
@@ -268,6 +268,7 @@ export function drawHybridFan(
   selected: string,
   focusKey: string,
   showDetails: boolean,
+  outlineWidth = cardOutlineBaseWidth,
 ): Container {
   const root = new Container();
   const stem = new Graphics();
@@ -291,7 +292,7 @@ export function drawHybridFan(
     const palette = generationColors(w.node.generation);
     traceWedge(shapes, fan.cx, fan.cy, w);
     shapes.fill(palette.fill);
-    shapes.stroke({ width: 1.4, color: palette.border });
+    shapes.stroke({ width: outlineWidth, color: cardOutlineColor(w.node.generation) });
 
     if (w.node.key === selected) {
       selectedWedge = w;
@@ -374,7 +375,7 @@ export function drawHybridFan(
 
   if (selectedWedge) {
     traceWedge(highlight, fan.cx, fan.cy, selectedWedge);
-    highlight.stroke({ width: 3, color: accent });
+    highlight.stroke({ width: Math.max(3, outlineWidth * 1.8), color: accent });
   }
 
   return root;
@@ -411,8 +412,8 @@ export function drawOverviewFan(
     context.closePath();
     context.fillStyle = cssColor(palette.fill);
     context.fill();
-    context.strokeStyle = cssColor(palette.border);
-    context.lineWidth = Math.max(0.4, 1.2 * scale);
+    context.strokeStyle = cssColor(cardOutlineColor(w.node.generation));
+    context.lineWidth = Math.max(0.85, 1.2 * scale);
     context.stroke();
     if (w.node.key === selected) selectedWedge = w;
   }

@@ -1,6 +1,6 @@
 import 'pixi.js/unsafe-eval';
 import { Application, CanvasSource, Container, Graphics, Sprite, Texture } from 'pixi.js';
-import { accent, cardH, cardW, compactFont, compactLineHeight, compactName,
+import { accent, cardH, cardOutlineBaseWidth, cardOutlineColor, cardW, compactFont, compactLineHeight, compactName,
   compactNameWidth, drawMarriageCaption, drawMarriageMark, drawPersonCard, generationColors, marriageCaption } from './person-card';
 import { createPortraitCache } from './portraits';
 import { displayName } from './format';
@@ -36,6 +36,16 @@ function inside(bounds: Bounds, x: number, y: number, pad = 0) {
 }
 function intersects(a: Bounds, b: Bounds) {
   return a.left <= b.right && a.right >= b.left && a.top <= b.bottom && a.bottom >= b.top;
+}
+
+// Card outlines are drawn in world units, so their screen thickness shrinks
+// with the camera. Quantize the boosted width to a few steps: it stays just
+// under one screen pixel when zooming out without rebuilding cards per frame.
+const outlineSteps = [cardOutlineBaseWidth, 2, 3, 4, 6, 8, 12, 16, 24, 32];
+function cardOutlineWidth(scale: number) {
+  const target = 0.8 / Math.max(scale, 0.00001);
+  for (const step of outlineSteps) if (step >= target) return step;
+  return outlineSteps[outlineSteps.length - 1];
 }
 
 function shift(bounds: Bounds, x: number, y: number): Bounds {
@@ -317,6 +327,7 @@ export async function createRenderer(host: HTMLElement, actions: {
     const lifespan = camera.scale >= 0.3 && !detailed;
     const branchControls = camera.scale >= 0.63;
     const showPortraits = camera.scale >= 0.25;
+    const outline = cardOutlineWidth(camera.scale);
     const visible = new Set<string>();
     const visiblePortraits = new Set<string>();
     if (batched) drawOverview(bounds, changing);
@@ -326,10 +337,10 @@ export async function createRenderer(host: HTMLElement, actions: {
       if (connections.alpha > 0) drawLinks(segments, bounds, selected, links, showCaptions);
       if (fan) {
         const fanDetails = camera.scale >= 0.32;
-        const fanStyle = `${selected}|${focusKey}|${fanDetails}`;
+        const fanStyle = `${selected}|${focusKey}|${fanDetails}|${outline}`;
         if (fanView?.style !== fanStyle) {
           fanView?.container.destroy({ children: true });
-          const container = drawHybridFan(fan, selected, focusKey, fanDetails);
+          const container = drawHybridFan(fan, selected, focusKey, fanDetails, outline);
           fanLayer.addChild(container);
           fanView = { container, style: fanStyle };
         }
@@ -348,13 +359,13 @@ export async function createRenderer(host: HTMLElement, actions: {
         const root = node.key === focusKey;
         const collapsedFlags = collapsed[node.key] ?? {};
         const portrait = showPortraits && node.portraits ? portraits.pick(node.portraits, visiblePortraits) : undefined;
-        const style = [active, root, detailed, lifespan, branchControls, portrait?.uid,
+        const style = [active, root, detailed, lifespan, branchControls, outline, portrait?.uid,
           Object.keys(collapsedFlags).join(',')].join('|');
         let current = views.get(node.key);
         if (current?.style !== style) {
           current?.container.destroy({ children: true });
           const container = drawPersonCard(node, {
-            active, root, detailed, lifespan, branchControls, portrait, collapsed: collapsedFlags,
+            active, root, detailed, lifespan, branchControls, portrait, collapsed: collapsedFlags, outlineWidth: outline,
           });
           cards.addChild(container);
           current = { container, style };
@@ -381,7 +392,9 @@ export async function createRenderer(host: HTMLElement, actions: {
         overviewFrame.width === width && overviewFrame.height === height) {
       const previous = overviewFrame.camera;
       const factor = camera.scale / previous.scale;
-      if (factor >= 0.5 && factor <= 2) {
+      // A tight range keeps the rasterized outlines from thinning or blurring
+      // while the bitmap is reused during a zoom.
+      if (factor >= 0.8 && factor <= 1.25) {
         overview.scale.set(factor);
         overview.position.set(camera.x - previous.x * factor, camera.y - previous.y * factor);
         return;
@@ -406,20 +419,18 @@ export async function createRenderer(host: HTMLElement, actions: {
     if (fan) drawOverviewFan(context, fan, selected, x, y, scale);
 
     let generation: number | undefined;
+    context.lineWidth = 0.85;
     visitFrame(bounds, changing, (node, point, alpha) => {
       if (generation !== node.generation) {
         generation = node.generation;
         context.fillStyle = cssColor(generationColors(generation).fill);
+        context.strokeStyle = cssColor(cardOutlineColor(generation));
       }
       const left = x + point.x * scale - cardWidth / 2;
       const top = y + point.y * scale - cardHeight / 2;
-      if (!node.uncertain) {
-        context.globalAlpha = alpha;
-        context.fillRect(left, top, cardWidth, cardHeight);
-      } else {
-        context.globalAlpha = alpha * 0.45;
-        context.fillRect(left, top, cardWidth, cardHeight);
-      }
+      context.globalAlpha = node.uncertain ? alpha * 0.45 : alpha;
+      context.fillRect(left, top, cardWidth, cardHeight);
+      context.strokeRect(left, top, cardWidth, cardHeight);
     });
     if (selectedNode && !fan?.byKey.has(selectedNode.key)) {
       const pose = changing ? nodePose(selectedNode, changing) : { ...selectedNode, alpha: 1 };

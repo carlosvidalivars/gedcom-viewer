@@ -7,6 +7,17 @@ import type { Direction, TreeNode, Union } from './types';
 export const cardW = 258;
 export const cardH = 146;
 export const accent = 0x3a5a47;
+// Each card gets an outline in its own hue, deepened toward the palette ink so
+// the contour reads stronger than the old soft border without going black.
+export const cardOutlineBaseWidth = 1.05;
+
+function deepen(color: number, target: number, amount = 0.45) {
+  const channel = (shift: number) => {
+    const from = (color >> shift) & 0xff;
+    return Math.round(from + (((target >> shift) & 0xff) - from) * amount);
+  };
+  return (channel(16) << 16) | (channel(8) << 8) | channel(0);
+}
 
 const generations = [
   { fill: 0xd9eaf7, border: 0x5c8db8, ink: 0x264c70 }, // sky blue
@@ -25,6 +36,11 @@ export function generationColors(generation: number) {
   const count = generations.length;
   const index = ((-generation % count) + count) % count;
   return generations[index];
+}
+
+export function cardOutlineColor(generation: number) {
+  const palette = generationColors(generation);
+  return deepen(palette.border, palette.ink);
 }
 
 const ink = 0x282520;
@@ -333,14 +349,19 @@ function drawDashedRoundRect(
 export function drawPersonCard(node: TreeNode, options: {
   active: boolean; root: boolean; detailed: boolean; lifespan: boolean;
   branchControls: boolean; portrait?: Texture; collapsed: Readonly<Partial<Record<Direction, string[]>>>;
+  outlineWidth?: number;
 }) {
-  const { active, root, detailed, lifespan, branchControls, portrait, collapsed } = options;
+  const { active, root, detailed, lifespan, branchControls, portrait, collapsed,
+    outlineWidth = cardOutlineBaseWidth } = options;
   const documented = !node.uncertain;
   const nameWithNicknames = displayName(node);
   const alternate = node.alternateNames?.join(' · ') ?? '';
   const card = new Container({ x: node.x, y: node.y });
   const palette = generationColors(node.generation);
   const frameColor = active ? accent : palette.border;
+  // Keep the selection contour a little heavier than the regular one.
+  const outline = active ? Math.max(outlineWidth * 1.45, 1.8) : outlineWidth;
+  const outlineColor = cardOutlineColor(node.generation);
   const shape = new Graphics();
 
   if (active) {
@@ -352,7 +373,7 @@ export function drawPersonCard(node: TreeNode, options: {
   if (documented) {
     shape.roundRect(-cardW / 2, -cardH / 2, cardW, cardH, 10)
       .fill(palette.fill)
-      .stroke({ width: active ? 2.2 : 1.25, color: frameColor, alpha: active ? 0.95 : 0.88 });
+      .stroke({ width: outline, color: outlineColor });
     shape.roundRect(-cardW / 2 + 4, -cardH / 2 + 4, cardW - 8, cardH - 8, 7)
       .stroke({
         width: root ? 1.15 : 0.85,
@@ -365,7 +386,7 @@ export function drawPersonCard(node: TreeNode, options: {
     shape.roundRect(-cardW / 2, -cardH / 2, cardW, cardH, 10)
       .fill({ color: palette.fill, alpha: 0.42 });
     drawDashedRoundRect(shape, -cardW / 2, -cardH / 2, cardW, cardH, 10)
-      .stroke({ width: active ? 2.2 : 1.4, color: frameColor, alpha: active ? 0.95 : 0.85 });
+      .stroke({ width: outline, color: outlineColor });
   }
   if (root) {
     // Small botanical diamond crest on the top inner frame for the focal person.
