@@ -68,6 +68,7 @@ struct Source {
     title: String,
     media: Vec<Attachment>,
     note_media: Vec<Media>,
+    links: Vec<String>,
 }
 
 #[derive(Default)]
@@ -120,6 +121,7 @@ struct SourceDetails<'a> {
     id: &'a str,
     title: &'a str,
     media: Vec<&'a Media>,
+    links: &'a [String],
 }
 
 #[derive(Serialize)]
@@ -218,6 +220,7 @@ impl Tree {
                 SourceDetails {
                     id,
                     title: source.map_or(id, |s| s.title.as_str()),
+                    links: source.map_or(&[], |s| s.links.as_slice()),
                     media: source.map_or_else(Vec::new, |source| {
                         let media = self.attachments(&source.media);
                         if media.is_empty() {

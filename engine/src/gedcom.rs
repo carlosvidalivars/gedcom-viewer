@@ -117,6 +117,33 @@ fn note_document(value: &str) -> Option<(&str, &str)> {
     None
 }
 
+fn add_source_document(media: &mut Vec<Media>, path: &str) {
+    if !media.iter().any(|item| item.path == path) {
+        media.push(Media {
+            path: path.to_owned(),
+            title: String::new(),
+        });
+    }
+}
+
+fn source_text_references(text: &str, source: &mut Source) {
+    for word in text.split_whitespace() {
+        let value =
+            word.trim_matches(['(', ')', '[', ']', '<', '>', '"', '\'', '`', '.', ',', ';']);
+        if value.starts_with("https://") {
+            push_unique(&mut source.links, value.to_owned());
+        } else if value.starts_with("docs/investigaciones/")
+            && value
+                .rsplit_once('.')
+                .is_some_and(|(_, ext)| matches!(ext, "md" | "json" | "xml"))
+            && !value.contains([':', '\\'])
+            && !value.split('/').any(|part| matches!(part, "" | "." | ".."))
+        {
+            add_source_document(&mut source.note_media, value);
+        }
+    }
+}
+
 fn source_note_documents(note: &str, media: &mut Vec<Media>) {
     for (start, _) in note.match_indices("Documento") {
         let marker = &note[start + "Documento".len()..];
@@ -128,12 +155,7 @@ fn source_note_documents(note: &str, media: &mut Vec<Media>) {
         };
         let mut value = paths.trim_start().lines().next().unwrap_or_default();
         while let Some((path, rest)) = note_document(value) {
-            if !media.iter().any(|item| item.path == path) {
-                media.push(Media {
-                    path: path.to_owned(),
-                    title: String::new(),
-                });
-            }
+            add_source_document(media, path);
             let rest = rest.trim_start();
             let Some(next) = rest.strip_prefix(';').or_else(|| rest.strip_prefix("y ")) else {
                 break;
@@ -365,10 +387,17 @@ fn record(
                 match line.tag {
                     "TITL" => source.title = continued(line.value, children, 2),
                     "OBJE" => attachment(line, children, &mut source.media, false),
-                    "NOTE" => source_note_documents(
-                        &continued(line.value, children, 2),
-                        &mut source.note_media,
-                    ),
+                    "WWW" => {
+                        let url = continued(line.value, children, 2);
+                        if url.starts_with("https://") {
+                            push_unique(&mut source.links, url);
+                        }
+                    }
+                    "NOTE" | "TEXT" | "PUBL" => {
+                        let text = continued(line.value, children, 2);
+                        source_note_documents(&text, &mut source.note_media);
+                        source_text_references(&text, &mut source);
+                    }
                     _ => {}
                 }
             }

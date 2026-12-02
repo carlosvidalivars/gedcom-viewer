@@ -7,8 +7,8 @@
   import type { LocalMedia } from '../lib/photo-source';
   import type { Media } from '../lib/types';
 
-  let { title, media, context, findLocalMedia, dismiss }: {
-    title: string; media: Media[]; context?: RepositoryContext; findLocalMedia: LocalMedia; dismiss: () => void;
+  let { title, media, links, context, findLocalMedia, dismiss }: {
+    title: string; media: Media[]; links: string[]; context?: RepositoryContext; findLocalMedia: LocalMedia; dismiss: () => void;
   } = $props();
 
   const headingId = $props.id();
@@ -16,7 +16,7 @@
   let selectedIndex = $state(-1);
   const selected = $derived(media.length === 1 ? media[0] : media[selectedIndex]);
   const remote = $derived(selected && externalMedia(selected.path));
-  let preview = $state<{ url: string; name: string; type: string }>();
+  let preview = $state<{ url: string; name: string; type: string; text?: string }>();
   let error = $state('');
   let imageFailed = $state(false);
   const label = (item: Media) => item.title || item.path.split(/[\\/]/).at(-1) || item.path;
@@ -50,10 +50,11 @@
         if (!result) {
           throw new Error('Para ver este documento local, añade la carpeta de fotos y documentos junto al nombre del árbol.');
         }
-        if (controller.signal.aborted) return;
         const { blob, filename } = result;
+        const text = blob.type.startsWith('text/markdown') && blob.size <= 1024 * 1024 ? await blob.text() : undefined;
+        if (controller.signal.aborted) return;
         url = URL.createObjectURL(blob);
-        preview = { url, name: filename, type: blob.type };
+        preview = { url, name: filename, type: blob.type, text };
       } catch (reason) {
         if (!controller.signal.aborted) error = reason instanceof Error ? reason.message : String(reason);
       }
@@ -72,6 +73,16 @@
     <h2 id={headingId}>{title}</h2>
     <button class="icon-button" type="button" aria-label="Cerrar documento" onclick={() => dialog.close()}><X size={20} /></button>
   </header>
+
+  {#if links.length}
+    <ul class="document-links" aria-label="Enlaces de la fuente">
+      {#each links as link, i (link)}
+        <li><a class="media-link document-action" href={link} title={link} target="_blank" rel="noreferrer">
+          <ExternalLink size={16} /> {new URL(link).hostname}{links.length > 1 ? ` (${i + 1})` : ''}
+        </a></li>
+      {/each}
+    </ul>
+  {/if}
 
   {#if media.length > 1}
     <label class="document-picker">
@@ -99,6 +110,8 @@
       <a class="media-link document-action" href={preview.url} download={preview.name}><ArrowDownToLine size={16} /> Descargar {label(selected)}</a>
       {#if preview.type === 'application/pdf'}
         <iframe src={preview.url} title={label(selected)}></iframe>
+      {:else if preview.text !== undefined}
+        <pre class="document-text">{preview.text}</pre>
       {:else if preview.type.startsWith('image/') && !imageFailed}
         {#key preview.url}
           <DocumentImage src={preview.url} alt={label(selected)} onerror={() => { imageFailed = true; }} />
@@ -124,6 +137,12 @@
   .document-picker { display: grid; gap: 5px; font-size: 13px; font-weight: 800; }
   select { min-width: 0; border: 1px solid var(--line); border-radius: 7px; padding: 8px; background: var(--white); }
   .document-action { align-self: flex-start; margin: 0; font-size: 13px; overflow-wrap: anywhere; }
+  .document-links { display: flex; flex-wrap: wrap; gap: 8px 16px; }
+  .document-text {
+    min-height: min(20dvh, 160px); max-height: 65dvh; overflow: auto; margin: 0; padding: 14px;
+    border: 1px solid var(--line); border-radius: 8px; background: #f8f7f1;
+    white-space: pre-wrap; overflow-wrap: anywhere;
+  }
   iframe {
     display: block; width: 100%; height: min(68dvh, 760px); min-height: 220px;
     border: 1px solid var(--line); border-radius: 8px; background: #f1f0e9;

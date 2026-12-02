@@ -4,6 +4,7 @@
   import Attachments from './Attachments.svelte';
   import SourceDocumentDialog from './SourceDocumentDialog.svelte';
   import { displayName, eventNames, initials, life } from '../lib/format';
+  import { externalMedia } from '../lib/github';
   import type { RepositoryContext } from '../lib/github';
   import type { LocalMedia } from '../lib/photo-source';
   import type { Details, Direction, Evidence, Kinship, TreeNode } from '../lib/types';
@@ -31,11 +32,12 @@
 </script>
 
 {#snippet sourceEntry(source: Source)}
+  {@const links = [...new Set(source.links.map(externalMedia).filter(link => link !== undefined))]}
   <div class="source-entry">
-    {#if source.media.length}
+    {#if source.media.length || links.length}
       <button class="relative" type="button" aria-haspopup="dialog" onclick={(event) => {
         sourceButton = event.currentTarget;
-        openSource = source;
+        openSource = { ...source, links };
       }}>
         <FileText size={15} /><span>{source.title}</span><ArrowRight size={14} />
       </button>
@@ -144,5 +146,6 @@
 </aside>
 
 {#if openSource}
-  <SourceDocumentDialog title={openSource.title} media={openSource.media} {context} {findLocalMedia} dismiss={closeSource} />
+  <SourceDocumentDialog title={openSource.title} media={openSource.media} links={openSource.links}
+    {context} {findLocalMedia} dismiss={closeSource} />
 {/if}

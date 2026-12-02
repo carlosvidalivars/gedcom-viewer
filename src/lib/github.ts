@@ -23,6 +23,7 @@ const maxMedia = 25 * 1024 * 1024;
 const mediaTypes = new Map([
   ['png', 'image/png'], ['jpg', 'image/jpeg'], ['jpeg', 'image/jpeg'],
   ['webp', 'image/webp'], ['avif', 'image/avif'], ['gif', 'image/gif'], ['pdf', 'application/pdf'],
+  ['md', 'text/markdown;charset=utf-8'],
 ]);
 
 export function clean(repo: Repo): Repo {

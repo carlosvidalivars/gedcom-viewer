@@ -75,6 +75,49 @@ fn opens_local_documents_named_in_source_notes() {
 }
 
 #[test]
+fn finds_links_and_research_files_in_sources() {
+    let input = r#"0 HEAD
+1 GEDC
+2 VERS 5.5.1
+0 @I1@ INDI
+1 NAME Person /Example/
+1 SOUR @S1@
+1 SOUR @S2@
+0 @S1@ SOUR
+1 TITL Index
+1 WWW https://example.org/index?q=2
+1 WWW javascript:alert(1)
+1 NOTE Copia textual local: docs/investigaciones/indice.md.
+2 CONT Transcripción en (docs/investigaciones/indice.md).
+2 CONT Catálogo: https://example.org/catalogo. Índice: https://example.org/index?q=2
+2 CONT Ver docs/investigaciones/../../secreto.md.
+0 @S2@ SOUR
+1 TITL Online only
+1 WWW https://example.org/online
+0 TRLR
+"#;
+    let tree = Tree::parse(input.as_bytes()).unwrap();
+    let details = json(&tree.details("@I1@").unwrap());
+    let sources = &details["sources"];
+    assert_eq!(
+        sources[0]["links"],
+        serde_json::json!([
+            "https://example.org/index?q=2",
+            "https://example.org/catalogo"
+        ])
+    );
+    assert_eq!(
+        sources[0]["media"],
+        serde_json::json!([{"path": "docs/investigaciones/indice.md", "title": ""}])
+    );
+    assert_eq!(
+        sources[1]["links"],
+        serde_json::json!(["https://example.org/online"])
+    );
+    assert_eq!(sources[1]["media"], serde_json::json!([]));
+}
+
+#[test]
 fn preserves_events_and_resolves_individual_and_family_evidence() {
     let input = r#"0 HEAD
 1 GEDC

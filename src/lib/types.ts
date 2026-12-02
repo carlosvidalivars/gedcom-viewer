@@ -23,7 +23,7 @@ export type Media = { path: string; title: string };
 export type Evidence = {
   notes: string[];
   media: Media[];
-  sources: { id: string; title: string; media: Media[] }[];
+  sources: { id: string; title: string; media: Media[]; links: string[] }[];
 }
 export type Details = PersonLabel & Evidence & {
   sex: string;
