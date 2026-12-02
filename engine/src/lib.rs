@@ -67,6 +67,7 @@ struct Attachment {
 struct Source {
     title: String,
     media: Vec<Attachment>,
+    note_media: Vec<Media>,
 }
 
 #[derive(Default)]
@@ -217,7 +218,14 @@ impl Tree {
                 SourceDetails {
                     id,
                     title: source.map_or(id, |s| s.title.as_str()),
-                    media: source.map_or_else(Vec::new, |s| self.attachments(&s.media)),
+                    media: source.map_or_else(Vec::new, |source| {
+                        let media = self.attachments(&source.media);
+                        if media.is_empty() {
+                            source.note_media.iter().collect()
+                        } else {
+                            media
+                        }
+                    }),
                 }
             })
             .collect();

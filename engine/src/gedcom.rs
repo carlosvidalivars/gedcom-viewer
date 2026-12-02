@@ -85,6 +85,64 @@ fn media(lines: &[Line<'_>], level: usize) -> Vec<Media> {
         .collect()
 }
 
+fn note_document(value: &str) -> Option<(&str, &str)> {
+    for (dot, _) in value.match_indices('.') {
+        let extension = &value[dot + 1..];
+        let end = extension
+            .find(|c: char| !c.is_ascii_alphanumeric())
+            .unwrap_or(extension.len());
+        if !matches!(
+            extension[..end].to_ascii_lowercase().as_str(),
+            "pdf" | "jpg" | "jpeg" | "png" | "webp" | "avif" | "gif" | "xlsx" | "md"
+        ) {
+            continue;
+        }
+        let (path, rest) = value.split_at(dot + 1 + end);
+        let sentence_end = rest
+            .strip_prefix('.')
+            .is_some_and(|tail| tail.is_empty() || tail.starts_with(char::is_whitespace));
+        if !(rest.is_empty()
+            || rest.starts_with(';')
+            || rest.starts_with(char::is_whitespace)
+            || sentence_end)
+        {
+            continue;
+        }
+        if path.contains([':', '\\']) || path.split('/').any(|part| matches!(part, "" | "." | ".."))
+        {
+            return None;
+        }
+        return Some((path, rest));
+    }
+    None
+}
+
+fn source_note_documents(note: &str, media: &mut Vec<Media>) {
+    for (start, _) in note.match_indices("Documento") {
+        let marker = &note[start + "Documento".len()..];
+        let Some(paths) = marker
+            .strip_prefix(" local:")
+            .or_else(|| marker.strip_prefix("s locales:"))
+        else {
+            continue;
+        };
+        let mut value = paths.trim_start().lines().next().unwrap_or_default();
+        while let Some((path, rest)) = note_document(value) {
+            if !media.iter().any(|item| item.path == path) {
+                media.push(Media {
+                    path: path.to_owned(),
+                    title: String::new(),
+                });
+            }
+            let rest = rest.trim_start();
+            let Some(next) = rest.strip_prefix(';').or_else(|| rest.strip_prefix("y ")) else {
+                break;
+            };
+            value = next.trim_start();
+        }
+    }
+}
+
 fn push_unique<T: PartialEq>(values: &mut Vec<T>, value: T) {
     if !values.contains(&value) {
         values.push(value);
@@ -307,6 +365,10 @@ fn record(
                 match line.tag {
                     "TITL" => source.title = continued(line.value, children, 2),
                     "OBJE" => attachment(line, children, &mut source.media, false),
+                    "NOTE" => source_note_documents(
+                        &continued(line.value, children, 2),
+                        &mut source.note_media,
+                    ),
                     _ => {}
                 }
             }

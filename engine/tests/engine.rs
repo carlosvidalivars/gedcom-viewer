@@ -17,6 +17,64 @@ fn ids(value: &Value) -> Vec<&str> {
 }
 
 #[test]
+fn opens_local_documents_named_in_source_notes() {
+    let input = r#"0 HEAD
+1 GEDC
+2 VERS 5.5.1
+0 @I1@ INDI
+1 NAME Alonso /de Requena/
+1 SOUR @S1@
+1 SOUR @S2@
+1 SOUR @S3@
+1 SOUR @S4@
+0 @S1@ SOUR
+1 TITL Matrimonio de Juan Martí y Ursola de Requena (Caudete, 7 MAY 1612)
+1 NOTE Referencia de la partida.
+2 CONT Documento local: certificados-matrimonio/matrimonio-juan_marti-ursola_de_requena-1612.jpg.
+1 WWW https://www.example.org/partida
+0 @S2@ SOUR
+1 TITL Copias de la partida
+1 NOTE Documentos locales:
+2 CONT sumarios/Copia (Sig. 10).pdf y sumarios/segunda.jpg.pdf; sumarios/tercera.JPG. Consultadas.
+2 CONT Documento local: sumarios/tercera.JPG.
+0 @S3@ SOUR
+1 TITL Adjunto explícito
+1 NOTE Documento local: sumarios/copia-antigua.pdf.
+1 OBJE @M1@
+0 @M1@ OBJE
+1 FILE sumarios/copia-adjunta.pdf
+0 @S4@ SOUR
+1 TITL Referencia sin archivo local
+1 NOTE Documento local: ../../fuera.pdf.
+0 TRLR
+"#;
+    let tree = Tree::parse(input.as_bytes()).unwrap();
+    let details = json(&tree.details("@I1@").unwrap());
+    let paths = |index: usize| {
+        details["sources"][index]["media"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["path"].as_str().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        paths(0),
+        ["certificados-matrimonio/matrimonio-juan_marti-ursola_de_requena-1612.jpg"]
+    );
+    assert_eq!(
+        paths(1),
+        [
+            "sumarios/Copia (Sig. 10).pdf",
+            "sumarios/segunda.jpg.pdf",
+            "sumarios/tercera.JPG",
+        ]
+    );
+    assert_eq!(paths(2), ["sumarios/copia-adjunta.pdf"]);
+    assert!(paths(3).is_empty());
+}
+
+#[test]
 fn preserves_events_and_resolves_individual_and_family_evidence() {
     let input = r#"0 HEAD
 1 GEDC

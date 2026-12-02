@@ -9,7 +9,7 @@
   import { displayName } from './lib/format';
   import { clean, defaults, readSettings, repositoryKey, saveSettings, synchronize } from './lib/github';
   import type { Repo, RepositoryContext, Snapshot } from './lib/github';
-  import { portraitSource } from './lib/photo-source';
+  import { localMedia, portraitSource } from './lib/photo-source';
   import type { createRenderer } from './lib/renderer';
   import type { Branches, Details, Direction, Kinship, Layout, Mode, PersonLabel, Stats, TreeNode } from './lib/types';
 
@@ -17,7 +17,7 @@
   let renderer: Awaited<ReturnType<typeof createRenderer>> | undefined;
   let host: HTMLDivElement;
   let fileInput: HTMLInputElement;
-  let photoInput: HTMLInputElement;
+  let mediaInput: HTMLInputElement;
   let stats = $state<Stats>();
   let details = $state<Details>();
   let layout = $state.raw<Layout>();
@@ -49,7 +49,8 @@
   let repo = $state<Repo>({ ...defaults });
   let context = $state<RepositoryContext>();
   let localTree = $state(false);
-  let photoFiles = $state.raw<File[]>([]);
+  let mediaFiles = $state.raw<File[]>([]);
+  const findLocalMedia = $derived(localMedia(mediaFiles));
   let githubDialog = $state(false);
   let githubError = $state('');
   let tokenStoreLabel = $state<string>();
@@ -80,7 +81,7 @@
   const describe = (e: unknown) => e instanceof Error ? e.message : String(e);
 
   $effect(() => {
-    const source = portraitSource(context, photoFiles);
+    const source = portraitSource(context, findLocalMedia);
     renderer?.photoSource(source);
   });
 
@@ -101,7 +102,7 @@
       if (!mounted) { result.destroy(); return; }
       renderer = result;
       renderer.setHybrid(hybrid);
-      renderer.photoSource(portraitSource(context, photoFiles));
+      renderer.photoSource(portraitSource(context, findLocalMedia));
       if (layout) {
         renderer.scene(layout);
         renderer.selection(selectedNode?.key ?? '', branches);
@@ -183,7 +184,7 @@
     source = title;
     context = remote;
     localTree = false;
-    photoFiles = [];
+    mediaFiles = [];
     stats = data;
     focus = data.root;
     mode = initialMode;
@@ -494,7 +495,7 @@
   }
 
   function fullscreenKeys(event: KeyboardEvent) {
-    if (event.key !== 'Escape' || githubDialog) return;
+    if (event.key !== 'Escape' || githubDialog || document.querySelector('dialog[open]')) return;
     if (mobilePopover) {
       event.preventDefault();
       mobilePopover = null;
@@ -537,10 +538,10 @@
       void importFile(input.files?.[0]);
       input.value = '';
     }} />
-    <input bind:this={photoInput} type="file" webkitdirectory multiple class="sr-only" tabindex="-1"
+    <input bind:this={mediaInput} type="file" webkitdirectory multiple class="sr-only" tabindex="-1"
       onchange={(event) => {
         const input = event.currentTarget;
-        if (input.files?.length) photoFiles = Array.from(input.files);
+        if (input.files?.length) mediaFiles = Array.from(input.files);
         input.value = '';
       }} />
     <div class="header-actions">
@@ -610,8 +611,8 @@
               <button type="button" class="icon-button" aria-label="Sincronizar de nuevo" title="Sincronizar de nuevo" disabled={busy}
                 onclick={() => { mobilePopover = null; void refresh(); }}><RefreshCw size={16} /></button>
             {:else if localTree}
-              <button type="button" class="icon-button" aria-label="Añadir carpeta de fotos" title="Añadir carpeta de fotos" disabled={busy}
-                onclick={() => { mobilePopover = null; photoInput.click(); }}><ImagePlus size={16} /></button>
+              <button type="button" class="icon-button" aria-label="Añadir carpeta de fotos y documentos" title="Añadir carpeta de fotos y documentos" disabled={busy}
+                onclick={() => { mobilePopover = null; mediaInput.click(); }}><ImagePlus size={16} /></button>
             {/if}
           </div>
         </div>
@@ -638,7 +639,7 @@
   <main>
     <div class="title-row">
       <div><h1>Árbol familiar</h1><div class="source-line"><span>{source}</span>{#if context}<button type="button" class="icon-button sync-button" aria-label="Sincronizar de nuevo" title="Sincronizar de nuevo" disabled={busy} onclick={refresh}><RefreshCw size={14} /></button>
-        {:else if localTree}<button type="button" class="icon-button sync-button" aria-label="Añadir carpeta de fotos" title="Añadir carpeta de fotos" disabled={busy} onclick={() => photoInput.click()}><ImagePlus size={15} /></button>{/if}</div></div>
+        {:else if localTree}<button type="button" class="icon-button sync-button" aria-label="Añadir carpeta de fotos y documentos" title="Añadir carpeta de fotos y documentos" disabled={busy} onclick={() => mediaInput.click()}><ImagePlus size={15} /></button>{/if}</div></div>
       {#if stats}
         <div class="stats"><Users size={18} /><span><strong>{stats.people.toLocaleString('es')}</strong> personas</span><span class="stat-divider"></span><span><strong>{stats.families.toLocaleString('es')}</strong> familias</span></div>
       {/if}
@@ -714,7 +715,7 @@
       {#if panel}
         {#if compact}<div class="sheet-backdrop" role="presentation" onclick={closePanel}></div>{/if}
         {#key (details?.id ?? '') + ':' + (context?.commit ?? '') + ':' + Boolean(context?.token)}
-          <PersonPanel {details} root={focus} node={selectedNode} flags={(Object.keys(branches[selectedNode?.key ?? ''] ?? {}) as Direction[])} {context} {path}
+          <PersonPanel {details} root={focus} node={selectedNode} flags={(Object.keys(branches[selectedNode?.key ?? ''] ?? {}) as Direction[])} {context} {path} {findLocalMedia}
             select={(id) => void select(id, true, true)} focus={refocus} branch={(direction) => { if (selectedNode) toggleBranch(selectedNode.key, direction); }} {calculate} close={closePanel} />
         {/key}
       {/if}

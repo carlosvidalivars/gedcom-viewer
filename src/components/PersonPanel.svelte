@@ -1,20 +1,49 @@
 <script lang="ts">
-  import { ArrowDown, ArrowRight, ArrowUp, CalendarDays, Crosshair, Fingerprint, GitBranch, MapPin, X } from '@lucide/svelte';
+  import { tick } from 'svelte';
+  import { ArrowDown, ArrowRight, ArrowUp, CalendarDays, Crosshair, FileText, Fingerprint, GitBranch, MapPin, X } from '@lucide/svelte';
   import Attachments from './Attachments.svelte';
+  import SourceDocumentDialog from './SourceDocumentDialog.svelte';
   import { displayName, eventNames, initials, life } from '../lib/format';
   import type { RepositoryContext } from '../lib/github';
-  import type { Details, Direction, Kinship, TreeNode } from '../lib/types';
+  import type { LocalMedia } from '../lib/photo-source';
+  import type { Details, Direction, Evidence, Kinship, TreeNode } from '../lib/types';
 
-  let { details, root, node, flags, context, path, select, focus, branch, calculate, close }: {
+  let { details, root, node, flags, context, path, findLocalMedia, select, focus, branch, calculate, close }: {
     details?: Details; root: string; node?: TreeNode; flags: Direction[]; context?: RepositoryContext;
     path?: Kinship; select: (id: string) => void; focus: () => void; branch: (direction: Direction) => void;
-    calculate: () => void; close: () => void;
+    findLocalMedia: LocalMedia; calculate: () => void; close: () => void;
   } = $props();
+
+  type Source = Evidence['sources'][number];
+  let openSource = $state.raw<Source>();
+  let sourceButton: HTMLButtonElement | undefined;
+
+  async function closeSource() {
+    const opener = sourceButton;
+    openSource = undefined;
+    await tick();
+    opener?.focus({ preventScroll: true });
+  }
 
   const birth = $derived(details?.events.find(event => event.kind === 'BIRT'));
   const death = $derived(details?.events.find(event => event.kind === 'DEAT'));
   const otherEvents = $derived(details?.events.filter(event => event !== birth && event !== death) ?? []);
 </script>
+
+{#snippet sourceEntry(source: Source)}
+  <div class="source-entry">
+    {#if source.media.length}
+      <button class="relative" type="button" aria-haspopup="dialog" onclick={(event) => {
+        sourceButton = event.currentTarget;
+        openSource = source;
+      }}>
+        <FileText size={15} /><span>{source.title}</span><ArrowRight size={14} />
+      </button>
+    {:else}
+      <p>{source.title}</p>
+    {/if}
+  </div>
+{/snippet}
 
 <aside class="person-panel" aria-label="Ficha de persona">
   <div class="panel-bar"><span><Fingerprint size={16} /> Ficha personal</span><button type="button" class="icon-button panel-close" aria-label="Cerrar ficha" onclick={close}><X size={17} /></button></div>
@@ -73,7 +102,7 @@
                 {#each family.notes as note}<p class="note">{note}</p>{/each}
                 <Attachments media={family.media} {context} />
                 {#each family.sources as source (source.id)}
-                  <div class="source-entry"><p>{source.title}</p><Attachments media={source.media} {context} /></div>
+                  {@render sourceEntry(source)}
                 {/each}
               </details>
             {/if}
@@ -105,7 +134,7 @@
     {/if}
     {#if details.sources.length}
       <section><h3>Fuentes</h3>{#each details.sources as source (source.id)}
-        <div class="source-entry"><p>{source.title}</p><Attachments media={source.media} {context} /></div>
+        {@render sourceEntry(source)}
       {/each}</section>
     {/if}
     <div class="panel-id">{details.id}</div>
@@ -113,3 +142,7 @@
     <div class="panel-placeholder">Selecciona una persona en el árbol o en la búsqueda.</div>
   {/if}
 </aside>
+
+{#if openSource}
+  <SourceDocumentDialog title={openSource.title} media={openSource.media} {context} {findLocalMedia} dismiss={closeSource} />
+{/if}

@@ -20,6 +20,10 @@ export const defaults: Repo = {
 
 const maxGedcom = 100 * 1024 * 1024;
 const maxMedia = 25 * 1024 * 1024;
+const mediaTypes = new Map([
+  ['png', 'image/png'], ['jpg', 'image/jpeg'], ['jpeg', 'image/jpeg'],
+  ['webp', 'image/webp'], ['avif', 'image/avif'], ['gif', 'image/gif'], ['pdf', 'application/pdf'],
+]);
 
 export function clean(repo: Repo): Repo {
   const settings = { ...repo, owner: repo.owner.trim(), name: repo.name.trim(),
@@ -107,6 +111,11 @@ export function isImage(path: string) {
   return /\.(?:avif|gif|jpe?g|png|webp)(?:[?#].*)?$/i.test(path);
 }
 
+export function mediaType(filename: string) {
+  const extension = /\.([^.]+)$/.exec(filename)?.[1].toLowerCase();
+  return (extension && mediaTypes.get(extension)) || 'application/octet-stream';
+}
+
 export function externalMedia(path: string) {
   try {
     const url = new URL(path);
@@ -122,9 +131,7 @@ export async function fetchMedia(context: RepositoryContext, media: Media, signa
   const response = await github(fileUrl(repo, path, commit), token, 'application/vnd.github.raw+json', signal);
   const bytes = await readBytes(response, maxMedia);
   const filename = path.at(-1)!;
-  const extension = filename.split('.').at(-1)?.toLowerCase() ?? '';
-  const types: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', avif: 'image/avif', gif: 'image/gif', pdf: 'application/pdf' };
-  return { blob: new Blob([bytes], { type: types[extension] ?? 'application/octet-stream' }), filename };
+  return { blob: new Blob([bytes], { type: mediaType(filename) }), filename };
 }
 
 function openCache() {

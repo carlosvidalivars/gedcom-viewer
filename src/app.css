@@ -187,6 +187,8 @@ h1 { flex: none; font: 700 17px/1.2 var(--font-display); letter-spacing: -.01em;
 .note { white-space: pre-line; margin: 5px 0; }
 .source-entry { padding-block: 5px; }
 .source-entry + .source-entry { border-top: 1px solid #eeece3; }
+.source-entry .relative { min-height: 36px; }
+.source-entry .relative > span { flex: 1; }
 .media-link { display: flex; text-align: left; color: #3e6048; align-items: center; gap: 7px; margin-block: 4px; }
 .media-link svg { flex: none; }
 .media-link:hover:not(.media-static) { text-decoration: underline; }
