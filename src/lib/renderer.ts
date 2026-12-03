@@ -11,7 +11,7 @@ import { bridgeHalfHeight, routeUnions } from './tree-routing';
 import type { Bounds, Connector, MarriageLabel, Point } from './tree-routing';
 import type { Branches, Direction, Layout, TreeNode } from './types';
 
-const lineColor = 0x7a7368;
+const lineColor = 0x6b563b;
 const focusDuration = 700;
 const cssColor = (color: number) => `#${color.toString(16).padStart(6, '0')}`;
 
@@ -26,7 +26,7 @@ type FocusTransition = {
 };
 type FocusFrame = { scene: FocusTransition; mix: number; enterAlpha: number; exitAlpha: number };
 type LinkGraphics = {
-  container: Container; edges: Graphics; active: Graphics; marks: Graphics; captions: Container;
+  container: Container; foliage: Graphics; edges: Graphics; active: Graphics; marks: Graphics; captions: Container;
   labels: Map<MarriageLabel, { view: Container; color: number }>;
 };
 
@@ -94,32 +94,73 @@ function drawVisibleLine(graphics: Graphics, a: Point, b: Point, view: Bounds, d
   }
 }
 
+function drawSprigs(graphics: Graphics, a: Point, b: Point, view: Bounds, highlighted: boolean) {
+  const horizontal = a.y === b.y;
+  const start = horizontal ? Math.min(a.x, b.x) : Math.min(a.y, b.y);
+  const end = horizontal ? Math.max(a.x, b.x) : Math.max(a.y, b.y);
+  const cross = horizontal ? a.y : a.x;
+  const viewStart = horizontal ? view.left : view.top;
+  const viewEnd = horizontal ? view.right : view.bottom;
+  const crossStart = horizontal ? view.top : view.left;
+  const crossEnd = horizontal ? view.bottom : view.right;
+  if (end - start < 52 || cross < crossStart - 22 || cross > crossEnd + 22) return;
+
+  const pitch = horizontal ? 83 : 67;
+  const origin = start + 24;
+  const first = Math.max(0, Math.ceil((viewStart - 26 - origin) / pitch));
+  const last = Math.min(end - 24, viewEnd + 26);
+  for (let index = first, at = origin + first * pitch; at <= last; index++, at += pitch) {
+    const direction = index % 2 ? -1 : 1;
+    const spread = horizontal ? 7.5 : 17;
+    const x = (advance: number, away: number) => horizontal ? at + advance : cross + away * direction;
+    const y = (advance: number, away: number) => horizontal ? cross + away * direction : at - advance;
+    for (const [offset, side] of [[0, 1], [10, -1]] as const) {
+      const w = spread * side;
+      graphics.moveTo(x(offset, 0), y(offset, 0))
+        .quadraticCurveTo(x(offset + 3, w), y(offset + 3, w), x(offset + 15, w), y(offset + 15, w))
+        .quadraticCurveTo(x(offset + 11, 0), y(offset + 11, 0), x(offset, 0), y(offset, 0))
+        .closePath().fill({ color: side === 1 ? 0x6e793c : 0x8c8a47, alpha: highlighted ? 0.8 : 0.62 });
+      graphics.moveTo(x(offset, 0), y(offset, 0))
+        .quadraticCurveTo(x(offset + 6, w * 0.5), y(offset + 6, w * 0.5), x(offset + 11, w * 0.8), y(offset + 11, w * 0.8))
+        .stroke({ width: 0.7, color: 0x494e2d, alpha: 0.66 });
+    }
+  }
+}
+
 function linkGraphics(): LinkGraphics {
+  const foliage = new Graphics();
   const edges = new Graphics();
   const active = new Graphics();
   const marks = new Graphics();
   const captions = new Container();
-  const container = new Container({ children: [edges, active, marks, captions] });
-  return { container, edges, active, marks, captions, labels: new Map() };
+  const container = new Container({ children: [foliage, edges, active, marks, captions] });
+  return { container, foliage, edges, active, marks, captions, labels: new Map() };
 }
 
 function drawLinks(segments: Connector[], bounds: Bounds, selected: string,
-  { edges, active, marks, captions, labels }: LinkGraphics, showCaptions: boolean) {
+  { foliage, edges, active, marks, captions, labels }: LinkGraphics, showCaptions: boolean, showFoliage: boolean) {
+  foliage.clear();
   edges.clear();
   active.clear();
   marks.clear();
   for (const segment of segments) {
     if (!intersects(segment.bounds, bounds)) continue;
-    const target = segment.members.includes(selected) ? active : edges;
+    const highlighted = segment.members.includes(selected);
+    const target = highlighted ? active : edges;
     for (const path of segment.paths) {
-      for (let i = 1; i < path.length; i++) drawVisibleLine(target, path[i - 1], path[i], bounds, false);
+      for (let i = 1; i < path.length; i++) {
+        const a = path[i - 1];
+        const b = path[i];
+        drawVisibleLine(target, a, b, bounds);
+        if (showFoliage) drawSprigs(foliage, a, b, bounds, highlighted);
+      }
     }
     for (const path of segment.dashedPaths) {
       for (let i = 1; i < path.length; i++) drawVisibleLine(target, path[i - 1], path[i], bounds, true);
     }
   }
-  edges.stroke({ width: 1.4, color: lineColor, alpha: 0.85 });
-  active.stroke({ width: 2.2, color: accent, alpha: 0.95 });
+  edges.stroke({ width: 2.6, color: lineColor, alpha: 0.86 });
+  active.stroke({ width: 3.7, color: accent, alpha: 0.95 });
   const visible = new Set<MarriageLabel>();
   for (const { junction, married, joined, members, bridge, marriageLabel, bounds: segmentBounds } of segments) {
     const highlighted = members.includes(selected);
@@ -198,6 +239,7 @@ export async function createRenderer(host: HTMLElement, actions: {
       autoStart: false, resolution, autoDensity: true }),
     document.fonts.load('700 18px "Manrope Variable"'),
     document.fonts.load('500 15px "Manrope Variable"'),
+    document.fonts.load('700 25px "Newsreader Variable"'),
   ]);
   const canvas = application.canvas;
   canvas.setAttribute('aria-label', 'Árbol genealógico interactivo');
@@ -283,7 +325,7 @@ export async function createRenderer(host: HTMLElement, actions: {
     }
   }
 
-  function drawFadingLinks(bounds: Bounds, frame: FocusFrame | undefined, showCaptions: boolean) {
+  function drawFadingLinks(bounds: Bounds, frame: FocusFrame | undefined, showCaptions: boolean, showFoliage: boolean) {
     const opacity = frame?.exitAlpha ?? 0;
     const layers = frame && opacity > 0 ? frame.scene.links : [];
     while (linkLayers.length > layers.length) linkLayers.pop()?.container.destroy({ children: true });
@@ -297,7 +339,7 @@ export async function createRenderer(host: HTMLElement, actions: {
       const { offset, connectors, alpha } = layer;
       view.container.position.set(offset.x, offset.y);
       view.container.alpha = alpha * opacity;
-      drawLinks(connectors, shift(bounds, -offset.x, -offset.y), selected, view, showCaptions);
+      drawLinks(connectors, shift(bounds, -offset.x, -offset.y), selected, view, showCaptions, showFoliage);
     }
   }
 
@@ -322,8 +364,9 @@ export async function createRenderer(host: HTMLElement, actions: {
     const batched = camera.scale < 0.14;
     overview.visible = batched;
     world.visible = !batched;
-    const detailed = camera.scale >= 0.52;
+    const detailed = camera.scale >= 0.63;
     const showCaptions = camera.scale >= 0.30;
+    const showFoliage = camera.scale >= 0.22;
     const lifespan = camera.scale >= 0.3 && !detailed;
     const branchControls = camera.scale >= 0.63;
     const showPortraits = camera.scale >= 0.25;
@@ -332,9 +375,9 @@ export async function createRenderer(host: HTMLElement, actions: {
     const visiblePortraits = new Set<string>();
     if (batched) drawOverview(bounds, changing);
     else {
-      drawFadingLinks(bounds, changing, showCaptions);
+      drawFadingLinks(bounds, changing, showCaptions, showFoliage);
       connections.alpha = changing?.enterAlpha ?? 1;
-      if (connections.alpha > 0) drawLinks(segments, bounds, selected, links, showCaptions);
+      if (connections.alpha > 0) drawLinks(segments, bounds, selected, links, showCaptions, showFoliage);
       if (fan) {
         const fanDetails = camera.scale >= 0.32;
         const fanStyle = `${selected}|${focusKey}|${fanDetails}|${outline}`;
@@ -444,7 +487,7 @@ export async function createRenderer(host: HTMLElement, actions: {
     }
 
     context.setTransform(resolution * scale, 0, 0, resolution * scale, resolution * x, resolution * y);
-    context.fillStyle = '#282520';
+    context.fillStyle = '#30271e';
     context.font = compactFont;
     context.textAlign = 'center';
     context.textBaseline = 'middle';
@@ -467,7 +510,7 @@ export async function createRenderer(host: HTMLElement, actions: {
         context.fillStyle = '#5e5a52';
         context.fillText(alternate, point.x, top + (lines.length - 1) * compactLineHeight + 21, compactNameWidth);
         context.font = compactFont;
-        context.fillStyle = '#282520';
+        context.fillStyle = '#30271e';
       }
     });
     context.globalAlpha = 1;
@@ -490,11 +533,14 @@ export async function createRenderer(host: HTMLElement, actions: {
   function fit(duration = 250) {
     const box = treeBounds;
     if (!box) return;
-    const padX = width <= 680 ? 28 : 52;
-    const padY = width <= 680 ? 56 : 122;
-    const scale = clamp(Math.min((width - padX) / (box.right - box.left), (height - padY) / (box.bottom - box.top)), 0.00003, 1.15);
+    const mobile = matchMedia('(max-width: 680px)').matches;
+    const padX = mobile ? 28 : 52;
+    const top = mobile ? 16 : width <= 660 ? 119 : 68;
+    const bottom = mobile ? 64 : 60;
+    const scale = clamp(Math.min((width - padX) / (box.right - box.left),
+      (height - top - bottom) / (box.bottom - box.top)), 0.00003, 1.15);
     setCamera({ scale, x: width / 2 - scale * (box.left + box.right) / 2,
-      y: height / 2 - scale * (box.top + box.bottom) / 2 }, duration);
+      y: (height + top - bottom) / 2 - scale * (box.top + box.bottom) / 2 }, duration);
   }
   function zoom(factor: number, x = width / 2, y = height / 2) {
     const scale = clamp(camera.scale * factor, 0.00003, 2.8);
