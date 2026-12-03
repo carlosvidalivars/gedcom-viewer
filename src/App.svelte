@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import { ArrowDown, ArrowUp, ChevronDown, CircleHelp, Crosshair, EllipsisVertical, Expand, FolderOpen, GitBranch,
-    GitFork, ImagePlus, Maximize, Minus, Plus, RefreshCw, Search, Shrink, SlidersHorizontal, Trees, Users, X } from '@lucide/svelte';
+    GitFork, ImagePlus, Maximize, Minus, Moon, Plus, RefreshCw, Search, Shrink, SlidersHorizontal, Sun, Trees, Users, X } from '@lucide/svelte';
   import PersonPanel from './components/PersonPanel.svelte';
   import RepositoryDialog from './components/RepositoryDialog.svelte';
   import { tokenStorage, credentialAccount, forgetToken, readToken, rememberToken } from './lib/credentials';
@@ -10,6 +10,7 @@
   import { clean, defaults, readSettings, repositoryKey, saveSettings, synchronize } from './lib/github';
   import type { Repo, RepositoryContext, Snapshot } from './lib/github';
   import { localMedia, portraitSource } from './lib/photo-source';
+  import type { Theme } from './lib/person-card';
   import type { createRenderer } from './lib/renderer';
   import type { Branches, Details, Direction, Kinship, Layout, Mode, PersonLabel, Stats, TreeNode } from './lib/types';
 
@@ -27,6 +28,8 @@
   let selectionKey = $state<string>();
   const initialMode: Mode = 'relatives';
   const allGenerations = 0;
+  const themeStorageKey = 'linaje-theme';
+  let theme = $state<Theme>('dark');
   let mode = $state<Mode>(initialMode);
   let showSiblings = $state(false);
   let hybrid = $state(false);
@@ -85,8 +88,25 @@
     renderer?.photoSource(source);
   });
 
+  function applyTheme(next: Theme) {
+    document.documentElement.dataset.theme = next;
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', next === 'light' ? '#edf1f7' : '#0d131d');
+    renderer?.setTheme(next);
+  }
+
+  function toggleTheme() {
+    theme = theme === 'dark' ? 'light' : 'dark';
+    applyTheme(theme);
+    try { localStorage.setItem(themeStorageKey, theme); } catch {}
+  }
+
   onMount(() => {
     mounted = true;
+    try {
+      const saved = localStorage.getItem(themeStorageKey);
+      if (saved === 'light' || saved === 'dark') theme = saved;
+    } catch {}
+    applyTheme(theme);
     const media = window.matchMedia('(max-width: 680px)');
     compact = media.matches;
     if (compact) panel = false;
@@ -101,6 +121,7 @@
     ).then(result => {
       if (!mounted) { result.destroy(); return; }
       renderer = result;
+      renderer.setTheme(theme);
       renderer.setHybrid(hybrid);
       renderer.photoSource(portraitSource(context, findLocalMedia));
       if (layout) {
@@ -545,6 +566,10 @@
         input.value = '';
       }} />
     <div class="header-actions">
+      <button class="secondary-button" type="button" aria-label={theme === 'dark' ? 'Cambiar a modo claro' : 'Cambiar a modo oscuro'}
+        title={theme === 'dark' ? 'Cambiar a modo claro' : 'Cambiar a modo oscuro'} onclick={toggleTheme}>
+        {#if theme === 'dark'}<Sun size={16} /> <span>Claro</span>{:else}<Moon size={16} /> <span>Oscuro</span>{/if}
+      </button>
       <button class="secondary-button" type="button" disabled={busy} onclick={() => { githubError = ''; githubDialog = true; }}><GitFork size={17} /> <span>GitHub</span></button>
       <button class="primary-button" type="button" disabled={busy} onclick={() => fileInput.click()}><FolderOpen size={17} /> <span>Abrir GEDCOM</span></button>
     </div>
@@ -597,6 +622,9 @@
         </div>
         <div class="popover-footer">
           <span class="popover-meta">{layout?.nodes.length ?? 0} en vista</span>
+          <button class="secondary-button popover-compact-btn" type="button" onclick={toggleTheme}>
+            {#if theme === 'dark'}<Sun size={15} /> Claro{:else}<Moon size={15} /> Oscuro{/if}
+          </button>
           <button class="secondary-button popover-compact-btn" type="button" disabled={!layout || Boolean(graphicsError)}
             onclick={() => { mobilePopover = null; void toggleFullscreen(); }}><Expand size={15} /> Pantalla completa</button>
         </div>
@@ -700,7 +728,7 @@
         {#if compact && busy}<div class="mobile-busy" aria-live="polite">Procesando…</div>{/if}
 
         <div class="tree-bottom">
-          <div class="legend"><span class="marriage-key" aria-hidden="true"><svg viewBox="0 0 20 12" width="16" height="10" fill="none"><circle cx="7" cy="6" r="4" stroke="#b38a3e" stroke-width="1.5" /><circle cx="13" cy="6" r="4" stroke="#c9a050" stroke-width="1.5" /><path d="M9.6 2.8 A4 4 0 0 1 10.7 4.7" stroke="#fcf6e8" stroke-width="2.6" /><path d="M9.6 2.8 A4 4 0 0 1 10.7 4.7" stroke="#b38a3e" stroke-width="1.5" /></svg></span><span>Matrimonio</span>{#if hasUncertain}<span class="legend-divider"></span><span class="undocumented-key" aria-hidden="true"></span><span>Provisional / dudoso</span>{/if}<span class="legend-divider"></span><span>{layout?.nodes.length ?? 0} en vista</span></div>
+          <div class="legend"><span class="marriage-key" aria-hidden="true"><svg viewBox="0 0 20 12" width="16" height="10" fill="none"><circle cx="7" cy="6" r="4" stroke={theme === 'light' ? '#b88222' : '#dfb15b'} stroke-width="1.5" /><circle cx="13" cy="6" r="4" stroke={theme === 'light' ? '#d9a441' : '#f0cd84'} stroke-width="1.5" /><path d="M9.6 2.8 A4 4 0 0 1 10.7 4.7" stroke={theme === 'light' ? '#fffbf0' : '#182234'} stroke-width="2.6" /><path d="M9.6 2.8 A4 4 0 0 1 10.7 4.7" stroke={theme === 'light' ? '#b88222' : '#dfb15b'} stroke-width="1.5" /></svg></span><span>Matrimonio</span>{#if hasUncertain}<span class="legend-divider"></span><span class="undocumented-key" aria-hidden="true"></span><span>Provisional / dudoso</span>{/if}<span class="legend-divider"></span><span>{layout?.nodes.length ?? 0} en vista</span></div>
           <div class="camera" role="group" aria-label="Controles del árbol">
             <button type="button" class="icon-button camera-zoom" title="Alejar" aria-label="Alejar" onclick={() => renderer?.zoom(1 / 1.2)}><Minus size={16} /></button>
             <span class="camera-zoom">{zoom}%</span>

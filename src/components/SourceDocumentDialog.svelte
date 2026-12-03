@@ -135,16 +135,16 @@
   header h2 { font-size: clamp(20px, 4vw, 30px); line-height: 1.15; margin: 0; overflow-wrap: anywhere; }
   header button { flex: none; }
   .document-picker { display: grid; gap: 5px; font-size: 13px; font-weight: 800; }
-  select { min-width: 0; border: 1px solid var(--line); border-radius: 7px; padding: 8px; background: var(--white); }
+  select { min-width: 0; border: 1px solid var(--line); border-radius: 7px; padding: 8px; background: var(--field); color: var(--color-ink); }
   .document-action { align-self: flex-start; margin: 0; font-size: 13px; overflow-wrap: anywhere; }
   .document-links { display: flex; flex-wrap: wrap; gap: 8px 16px; }
   .document-text {
     min-height: min(20dvh, 160px); max-height: 65dvh; overflow: auto; margin: 0; padding: 14px;
-    border: 1px solid var(--line); border-radius: 8px; background: #f8f7f1;
+    border: 1px solid var(--line); border-radius: 8px; background: var(--field); color: var(--color-ink);
     white-space: pre-wrap; overflow-wrap: anywhere;
   }
   iframe {
     display: block; width: 100%; height: min(68dvh, 760px); min-height: 220px;
-    border: 1px solid var(--line); border-radius: 8px; background: #f1f0e9;
+    border: 1px solid var(--line); border-radius: 8px; background: var(--media-bg);
   }
 </style>

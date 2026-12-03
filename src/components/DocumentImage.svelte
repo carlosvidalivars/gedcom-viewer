@@ -86,7 +86,7 @@
   .reset-zoom:disabled { opacity: 1; }
   .image-viewport {
     height: min(68dvh, 760px); min-height: min(30dvh, 180px); overflow: auto; overscroll-behavior: contain;
-    border: 1px solid var(--line); border-radius: 8px; background: #f1f0e9;
+    border: 1px solid var(--line); border-radius: 8px; background: var(--media-bg);
   }
   .image-area { display: grid; place-items: center; width: max-content; min-width: 100%; min-height: 100%; }
   img { display: block; max-width: none; user-select: none; }
