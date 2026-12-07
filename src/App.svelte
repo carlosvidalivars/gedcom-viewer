@@ -730,6 +730,6 @@
   </main>
 
   {#if dragging}<div class="drop-overlay"><FolderOpen size={38} /><strong>Suelta tu archivo GEDCOM</strong></div>{/if}
-  {#if githubDialog}<RepositoryDialog initial={repo} hasToken={Boolean(knownToken(repo))} {tokenStoreLabel} {savedAccount} forget={forgetSavedToken}
+  {#if githubDialog}<RepositoryDialog initial={repo} {knownToken} {tokenStoreLabel} {savedAccount} forget={forgetSavedToken}
     {busy} error={githubError} dismiss={() => { githubDialog = false; }} {connect} {save} />{/if}
 </div>

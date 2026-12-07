@@ -26,11 +26,16 @@ const mediaTypes = new Map([
   ['md', 'text/markdown;charset=utf-8'],
 ]);
 
+type RepositoryName = Pick<Repo, 'owner' | 'name'>;
+
+export function validRepositoryName({ owner, name }: RepositoryName) {
+  return /^[\w-]+$/.test(owner) && /^[\w.-]+$/.test(name) && !['.', '..'].includes(name);
+}
+
 export function clean(repo: Repo): Repo {
   const settings = { ...repo, owner: repo.owner.trim(), name: repo.name.trim(),
     branch: repo.branch.trim(), gedcom: repo.gedcom.trim(), mediaBase: repo.mediaBase.trim() };
-  if (!/^[\w-]+$/.test(settings.owner) || !/^[\w.-]+$/.test(settings.name) ||
-      ['.', '..'].includes(settings.name) || !settings.branch || !settings.gedcom) {
+  if (!validRepositoryName(settings) || !settings.branch || !settings.gedcom) {
     throw new Error('Revisa el propietario, el repositorio, la rama y la ruta del GEDCOM.');
   }
   settings.gedcom = pathParts(settings.gedcom).join('/');
@@ -52,7 +57,7 @@ function pathParts(path: string) {
   return parts;
 }
 
-const repoRoot = (repo: Repo) => `https://api.github.com/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}`;
+const repoRoot = (repo: RepositoryName) => `https://api.github.com/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}`;
 
 async function github(url: string, token: string, accept: string, signal?: AbortSignal) {
   const headers: Record<string, string> = { Accept: accept, 'X-GitHub-Api-Version': '2022-11-28' };
@@ -66,6 +71,17 @@ async function github(url: string, token: string, accept: string, signal?: Abort
   if (response.status === 404) throw new Error('GitHub no encontró la ruta o el token carece de acceso de lectura.');
   if (response.status === 403) throw new Error('GitHub denegó la petición. Revisa los permisos de lectura.');
   throw new Error(`GitHub respondió con el código ${response.status}.`);
+}
+
+export async function listBranches(repo: RepositoryName, token: string, signal?: AbortSignal) {
+  const branches = new Set<string>();
+  const endpoint = `${repoRoot(repo)}/branches?per_page=100`;
+  for (let page = 1; ; page++) {
+    const response = await github(`${endpoint}&page=${page}`, token, 'application/vnd.github+json', signal);
+    const entries: { name: string }[] = await response.json();
+    for (const { name } of entries) branches.add(name);
+    if (!response.headers.get('link')?.includes('rel="next"')) return [...branches];
+  }
 }
 
 async function readBytes(response: Response, limit: number) {
