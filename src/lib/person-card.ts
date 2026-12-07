@@ -6,30 +6,20 @@ import type { Direction, TreeNode, Union } from './types';
 
 export const cardW = 258;
 export const cardH = 146;
-export const accent = 0x3a5a47;
-// Each card gets an outline in its own hue, deepened toward the palette ink so
-// the contour reads stronger than the old soft border without going black.
+export const accent = 0x843e42;
 export const cardOutlineBaseWidth = 1.05;
 
-function deepen(color: number, target: number, amount = 0.45) {
-  const channel = (shift: number) => {
-    const from = (color >> shift) & 0xff;
-    return Math.round(from + (((target >> shift) & 0xff) - from) * amount);
-  };
-  return (channel(16) << 16) | (channel(8) << 8) | channel(0);
-}
-
 const generations = [
-  { fill: 0xd9eaf7, border: 0x5c8db8, ink: 0x264c70 }, // sky blue
-  { fill: 0xdde2fa, border: 0x6b77bd, ink: 0x333d78 }, // periwinkle
-  { fill: 0xe9ddf8, border: 0x896cb8, ink: 0x4b3373 }, // lavender
-  { fill: 0xf6dae8, border: 0xb0688f, ink: 0x6b2c4e }, // orchid rose
-  { fill: 0xfbdad4, border: 0xc26e62, ink: 0x733228 }, // blush coral
-  { fill: 0xfce3c8, border: 0xc48249, ink: 0x734218 }, // warm apricot
-  { fill: 0xf8ebbd, border: 0xb5953c, ink: 0x695114 }, // honey gold
-  { fill: 0xe4f0c9, border: 0x7e9e4c, ink: 0x40591c }, // meadow sage
-  { fill: 0xd4f0dc, border: 0x53996b, ink: 0x215935 }, // mint green
-  { fill: 0xd2efee, border: 0x4b9494, ink: 0x1e5757 }, // aqua teal
+  { fill: 0xf3e6ce, border: 0x8c4f4b, ink: 0x612f31 },
+  { fill: 0xf0e9d1, border: 0x63704a, ink: 0x414d32 },
+  { fill: 0xe9e9dc, border: 0x527178, ink: 0x354e53 },
+  { fill: 0xf3e8cc, border: 0x9b713a, ink: 0x674921 },
+  { fill: 0xebe4da, border: 0x74617a, ink: 0x514258 },
+  { fill: 0xf1e4d4, border: 0x9c5e40, ink: 0x693e2b },
+  { fill: 0xece7d2, border: 0x797342, ink: 0x524c2d },
+  { fill: 0xe7e6d9, border: 0x546986, ink: 0x384b64 },
+  { fill: 0xf1e6da, border: 0x97636d, ink: 0x643e49 },
+  { fill: 0xe7e8d9, border: 0x567566, ink: 0x395347 },
 ];
 
 export function generationColors(generation: number) {
@@ -39,31 +29,31 @@ export function generationColors(generation: number) {
 }
 
 export function cardOutlineColor(generation: number) {
-  const palette = generationColors(generation);
-  return deepen(palette.border, palette.ink);
+  return generationColors(generation).border;
 }
 
-const ink = 0x282520;
-const muted = 0x5e5a52;
+const ink = 0x30271e;
+const muted = 0x625746;
 const fontFamily = ['Manrope Variable', 'system-ui', 'sans-serif'];
+export const displayFontFamily = ['Newsreader Variable', 'Georgia', 'serif'];
 
-function style(fontSize: number, fontWeight: '500' | '600' | '700', lineHeight = 0) {
-  return new TextStyle({ fontFamily, fontSize, fontWeight, lineHeight, fill: 0xffffff });
+function style(fontSize: number, fontWeight: '500' | '600' | '700', lineHeight = 0, family = fontFamily) {
+  return new TextStyle({ fontFamily: family, fontSize, fontWeight, lineHeight, fill: 0xffffff });
 }
 
-const nameStyle = style(19, '700', 22);
-const compactNameSize = 22;
+const nameStyle = style(23, '700', 22, displayFontFamily);
+const compactNameSize = 25;
 export const compactLineHeight = 26;
 export const compactNameWidth = 232;
-const compactNameStyle = style(compactNameSize, '700', compactLineHeight);
-export const compactFont = `700 ${compactNameSize}px "Manrope Variable", system-ui, sans-serif`;
+const compactNameStyle = style(compactNameSize, '700', compactLineHeight, displayFontFamily);
+export const compactFont = `700 ${compactNameSize}px "Newsreader Variable", Georgia, serif`;
 const detailsStyle = style(14, '500');
 const denseDetailsStyle = style(12, '500');
 const marriageHeaderHeight = 23;
 const marriageLineHeight = 20;
 const marriageDetailLineHeight = 18;
 const marriageBottomPadding = 9;
-const marriageStyle = style(16, '600', marriageLineHeight);
+const marriageStyle = style(18, '600', marriageLineHeight, displayFontFamily);
 const marriageDetailStyle = style(13.5, '500', marriageDetailLineHeight);
 const identifierStyle = style(11, '500');
 // Use the browser's text shaping for scripts that need it.
@@ -193,10 +183,10 @@ export function marriageCaption(union: Union, maxWidth = 364): MarriageCaption {
 
 export function drawMarriageMark(graphics: Graphics, x: number, y: number, color: number, joined: boolean) {
   const highlighted = color === accent;
-  const fillColor = highlighted ? 0xeef4ec : 0xfcf6e8;
+  const fillColor = highlighted ? 0xf5e4d6 : 0xf8efd9;
   const borderColor = highlighted ? accent : 0xb39766;
   const ringPrimary = highlighted ? accent : 0xb38a3e;
-  const ringSecondary = highlighted ? 0x4d745c : 0xc9a050;
+  const ringSecondary = highlighted ? 0xa66150 : 0xc9a050;
   const w = 30;
   const h = 16;
   const top = joined ? y - 1 : y - h / 2;
@@ -218,10 +208,10 @@ export function drawMarriageCaption(label: MarriageLabel, color: number) {
   const x = (left + right) / 2;
   const width = right - left;
   const highlighted = color === accent;
-  const fillColor = highlighted ? 0xeef4ec : 0xfcf6e8;
+  const fillColor = highlighted ? 0xf5e4d6 : 0xf8efd9;
   const borderColor = highlighted ? accent : 0xb39766;
   const ringPrimary = highlighted ? accent : 0xb38a3e;
-  const ringSecondary = highlighted ? 0x4d745c : 0xc9a050;
+  const ringSecondary = highlighted ? 0xa66150 : 0xc9a050;
   const innerRuleColor = highlighted ? accent : 0xc9ae7a;
   const base = new Graphics();
 
@@ -263,7 +253,7 @@ export function drawMarriageCaption(label: MarriageLabel, color: number) {
     const isPrimary = index === 0;
     const y = top + marriageHeaderHeight + (isPrimary ? marriageLineHeight / 2 : marriageLineHeight + marriageDetailLineHeight / 2);
     const font = isPrimary ? marriageStyle : marriageDetailStyle;
-    const textColor = isPrimary ? (highlighted ? 0x243b2e : ink) : muted;
+    const textColor = isPrimary ? (highlighted ? 0x612f31 : ink) : muted;
     const caption = text(line, x, y, font, textColor);
     caption.anchor.set(0.5);
     return caption;
@@ -346,6 +336,22 @@ function drawDashedRoundRect(
   return graphics;
 }
 
+function drawShield(graphics: Graphics, x: number, y: number, color: number, scale = 1) {
+  const left = x - 9 * scale;
+  const right = x + 9 * scale;
+  const top = y - 9 * scale;
+  graphics.moveTo(left, top).lineTo(right, top)
+    .lineTo(right - scale, y + scale)
+    .quadraticCurveTo(x + 7 * scale, y + 7 * scale, x, y + 10 * scale)
+    .quadraticCurveTo(x - 7 * scale, y + 7 * scale, left + scale, y + scale)
+    .closePath().fill(color).stroke({ width: 0.9, color: 0xa18451 });
+  graphics.moveTo(left + scale, y - 2 * scale).lineTo(right - scale, y - 2 * scale)
+    .moveTo(x, top + scale).lineTo(x, y + 8 * scale)
+    .stroke({ width: 1, color: 0xf1dba4, alpha: 0.85 });
+  graphics.circle(x - 4.5 * scale, y - 5.5 * scale, scale)
+    .circle(x + 4.5 * scale, y + 1.5 * scale, scale).fill(0xf1dba4);
+}
+
 export function drawPersonCard(node: TreeNode, options: {
   active: boolean; root: boolean; detailed: boolean; lifespan: boolean;
   branchControls: boolean; portrait?: Texture; collapsed: Readonly<Partial<Record<Direction, string[]>>>;
@@ -359,41 +365,36 @@ export function drawPersonCard(node: TreeNode, options: {
   const card = new Container({ x: node.x, y: node.y });
   const palette = generationColors(node.generation);
   const frameColor = active ? accent : palette.border;
-  // Keep the selection contour a little heavier than the regular one.
   const outline = active ? Math.max(outlineWidth * 1.45, 1.8) : outlineWidth;
-  const outlineColor = cardOutlineColor(node.generation);
   const shape = new Graphics();
+  const left = -cardW / 2;
+  const top = -cardH / 2;
 
+  shape.roundRect(left + 2, top + 4, cardW, cardH, 4)
+    .fill({ color: 0x392919, alpha: documented ? 0.13 : 0.065 });
   if (active) {
-    shape.roundRect(-cardW / 2 - 3, -cardH / 2 - 3, cardW + 6, cardH + 6, 13)
-      .fill({ color: accent, alpha: 0.14 });
+    shape.roundRect(left - 4, top - 4, cardW + 8, cardH + 8, 6)
+      .fill({ color: accent, alpha: 0.13 })
+      .stroke({ width: 1, color: accent, alpha: 0.55 });
   }
-  shape.roundRect(-cardW / 2 + 1, -cardH / 2 + 3, cardW, cardH, 10)
-    .fill({ color: 0x282520, alpha: documented ? 0.075 : 0.045 });
+  shape.roundRect(left, top, cardW, cardH, 4)
+    .fill(documented ? palette.fill : 0xf7eedb);
   if (documented) {
-    shape.roundRect(-cardW / 2, -cardH / 2, cardW, cardH, 10)
-      .fill(palette.fill)
-      .stroke({ width: outline, color: outlineColor });
-    shape.roundRect(-cardW / 2 + 4, -cardH / 2 + 4, cardW - 8, cardH - 8, 7)
-      .stroke({
-        width: root ? 1.15 : 0.85,
-        color: root || active ? accent : palette.border,
-        alpha: root ? 0.55 : active ? 0.35 : 0.36,
-      });
+    shape.roundRect(left, top, cardW, cardH, 4)
+      .stroke({ width: outline, color: frameColor });
+    shape.roundRect(left + 5, top + 5, cardW - 10, cardH - 10, 2)
+      .stroke({ width: 1, color: frameColor, alpha: 0.48 });
+    // The corner blocks evoke the inlaid ornament of printed cartouches.
+    for (const x of [left + 5, -left - 10]) {
+      for (const y of [top + 5, -top - 10]) {
+        shape.rect(x, y, 5, 5).fill(frameColor);
+      }
+    }
   } else {
-    shape.roundRect(-cardW / 2, -cardH / 2, cardW, cardH, 10)
-      .fill(0xfffdf3);
-    shape.roundRect(-cardW / 2, -cardH / 2, cardW, cardH, 10)
-      .fill({ color: palette.fill, alpha: 0.42 });
-    drawDashedRoundRect(shape, -cardW / 2, -cardH / 2, cardW, cardH, 10)
-      .stroke({ width: outline, color: outlineColor });
+    drawDashedRoundRect(shape, left, top, cardW, cardH, 4)
+      .stroke({ width: outline, color: frameColor });
   }
-  if (root) {
-    // Small botanical diamond crest on the top inner frame for the focal person.
-    const ry = -cardH / 2 + 4;
-    shape.moveTo(0, ry - 3.2).lineTo(3.6, ry).lineTo(0, ry + 3.2).lineTo(-3.6, ry).closePath()
-      .fill(accent);
-  }
+
   if (branchControls) {
     for (const [direction, enabled, open, sign] of [
       ['up', node.canUp, node.upFamilies.length > 0, -1],
@@ -419,7 +420,7 @@ export function drawPersonCard(node: TreeNode, options: {
     const { lines, scale } = wrapName(nameWithNicknames, nameWidth, nameStyle);
     const nameTop = -60;
     for (const [i, line] of lines.entries()) {
-      const name = text(line, nameX, nameTop + i * 21, nameStyle, active ? 0x243b2e : ink);
+      const name = text(line, nameX, nameTop + i * 21, nameStyle, active ? 0x612f31 : ink);
       name.anchor.x = 0.5;
       name.scale.x = scale;
       card.addChild(name);
@@ -461,9 +462,10 @@ export function drawPersonCard(node: TreeNode, options: {
       card.addChild(text(ellipsis(node.occupation, 228, detailsStyle), -116, y, detailsStyle, muted));
     }
     const identifier = node.id.replace(/^@|@$/g, '');
-    const idLabel = text(ellipsis(identifier, 186, identifierStyle), -116, 53, identifierStyle, muted);
+    const idLabel = text(ellipsis(identifier, documented ? 101 : 186, identifierStyle), -116, 53, identifierStyle, muted);
     idLabel.alpha = 0.78;
     card.addChild(idLabel);
+    if (documented) drawShield(shape, 0, 60, frameColor);
     const sex = node.sex === 'M' ? '♂' : node.sex === 'F' ? '♀' : '';
     if (sex) {
       shape.circle(109, 57, 8.5)
@@ -479,10 +481,15 @@ export function drawPersonCard(node: TreeNode, options: {
     const imageSpace = portrait ? portraitSize + 8 : 0;
     const alternateHeight = alternate ? 18 : 0;
     const yearsHeight = years ? 24 : 0;
-    const top = -(lines.length * compactLineHeight + alternateHeight + yearsHeight + imageSpace) / 2 + imageSpace;
+    if (documented && !portrait) {
+      drawShield(shape, 0, -53, frameColor, 1.35);
+      shape.moveTo(-58, -55).lineTo(-18, -55).moveTo(18, -55).lineTo(58, -55)
+        .stroke({ width: 1, color: frameColor, alpha: 0.48 });
+    }
+    const top = -(lines.length * compactLineHeight + alternateHeight + yearsHeight + imageSpace) / 2 + imageSpace + (documented && !portrait ? 11 : 0);
     if (portrait) addPortrait(card, portrait, -portraitSize / 2, top - imageSpace, frameColor);
     for (const [i, line] of lines.entries()) {
-      const name = text(line, 0, top + i * compactLineHeight, compactNameStyle, active ? 0x243b2e : ink);
+      const name = text(line, 0, top + i * compactLineHeight, compactNameStyle, active ? 0x612f31 : ink);
       name.anchor.x = 0.5;
       name.scale.x = scale;
       card.addChild(name);

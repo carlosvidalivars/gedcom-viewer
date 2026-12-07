@@ -1,10 +1,10 @@
 import { BitmapText, CanvasTextMetrics, Container, Graphics, Text, TextStyle } from 'pixi.js';
 import { displayName, life } from './format';
-import { accent, cardH, cardOutlineBaseWidth, cardOutlineColor, generationColors } from './person-card';
+import { accent, cardH, cardOutlineBaseWidth, cardOutlineColor, displayFontFamily, generationColors } from './person-card';
 import type { Bounds, Point } from './tree-routing';
 import type { Layout, TreeNode } from './types';
 
-const lineColor = 0x7a7368;
+const lineColor = 0x6b563b;
 const mutedColor = 0x5e5a52;
 const fontFamily = ['Manrope Variable', 'system-ui', 'sans-serif'];
 const atlasText = /^[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}\p{Mark}\p{Number}\p{Punctuation}\p{Symbol}\s]+$/u;
@@ -36,7 +36,7 @@ function getStyle(fontSize: number, fontWeight: '500' | '600' | '700') {
   const key = `${fontSize}:${fontWeight}`;
   let s = styleCache.get(key);
   if (!s) {
-    s = new TextStyle({ fontFamily, fontSize, fontWeight, fill: 0xffffff });
+    s = new TextStyle({ fontFamily: fontWeight === '700' ? displayFontFamily : fontFamily, fontSize, fontWeight, fill: 0xffffff });
     styleCache.set(key, s);
   }
   return s;
@@ -283,7 +283,7 @@ export function drawHybridFan(
   stem
     .moveTo(fan.cx, fan.stemBottomY)
     .lineTo(fan.cx, stemTopY)
-    .stroke({ width: stemHighlighted ? 2.2 : 1.5, color: stemColor, alpha: 0.9 });
+    .stroke({ width: stemHighlighted ? 3.7 : 2.6, color: stemColor, alpha: 0.9 });
   stem.circle(fan.cx, stemTopY, 3).fill(stemColor);
 
   let selectedWedge: FanWedge | undefined;

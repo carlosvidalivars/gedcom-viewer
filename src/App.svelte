@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import { ArrowDown, ArrowUp, ChevronDown, CircleHelp, Crosshair, EllipsisVertical, Expand, FolderOpen, GitBranch,
+  import { ArrowDown, ArrowUp, BookOpen, ChevronDown, CircleHelp, Crosshair, EllipsisVertical, Expand, FolderOpen, GitBranch,
     GitFork, ImagePlus, Maximize, Minus, Plus, RefreshCw, Search, Shrink, SlidersHorizontal, Trees, Users, X } from '@lucide/svelte';
   import PersonPanel from './components/PersonPanel.svelte';
   import RepositoryDialog from './components/RepositoryDialog.svelte';
@@ -638,7 +638,7 @@
 
   <main>
     <div class="title-row">
-      <div><h1>Árbol familiar</h1><div class="source-line"><span>{source}</span>{#if context}<button type="button" class="icon-button sync-button" aria-label="Sincronizar de nuevo" title="Sincronizar de nuevo" disabled={busy} onclick={refresh}><RefreshCw size={14} /></button>
+      <div><h1>Árbol familiar</h1><div class="source-line"><BookOpen size={14} aria-hidden="true" /><span>{source}</span>{#if context}<button type="button" class="icon-button sync-button" aria-label="Sincronizar de nuevo" title="Sincronizar de nuevo" disabled={busy} onclick={refresh}><RefreshCw size={14} /></button>
         {:else if localTree}<button type="button" class="icon-button sync-button" aria-label="Añadir carpeta de fotos y documentos" title="Añadir carpeta de fotos y documentos" disabled={busy} onclick={() => mediaInput.click()}><ImagePlus size={15} /></button>{/if}</div></div>
       {#if stats}
         <div class="stats"><Users size={18} /><span><strong>{stats.people.toLocaleString('es')}</strong> personas</span><span class="stat-divider"></span><span><strong>{stats.families.toLocaleString('es')}</strong> familias</span></div>
