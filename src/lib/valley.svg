@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 240">
+  <defs>
+    <linearGradient id="distance" x2="0" y2="1">
+      <stop stop-color="#b6cbbb"/>
+      <stop offset="1" stop-color="#f0eedb"/>
+    </linearGradient>
+    <g id="cypress">
+      <path d="M0 0v-31" stroke="#526e5f" stroke-width="2"/>
+      <path d="M0-85C-5-69-6-44-8-30Q-10-10 0-8Q10-11 7-35Q4-75 0-85" fill="#67917c"/>
+      <path d="M0-81Q1-32 0-8Q10-11 7-35Q4-75 0-81" fill="#456e62"/>
+    </g>
+    <g id="grove">
+      <use href="#cypress" transform="translate(0 2) scale(.8)"/>
+      <use href="#cypress" transform="translate(18 -2)"/>
+      <use href="#cypress" transform="translate(33 -1) scale(.65)"/>
+    </g>
+    <g id="house">
+      <path d="M0 0v-30l25-13 25 13V0Z" fill="#fcf5e1"/>
+      <path d="M50 0v-30h51V0Z" fill="#cbb997"/>
+      <path d="M-5-28l30-17h53l28 17H48L25-40 1-28Z" fill="#c28c68"/>
+      <path d="M18 0v-15a6 6 0 0 1 12 0V0m30-13v-9h6v9m12 0v-9h6v9" fill="#637869"/>
+    </g>
+  </defs>
+  <circle cx="873" cy="98" r="52" fill="#f3d9a1" opacity=".8"/>
+  <path d="M0 69Q110 11 196 78L249 60 345 113 459 76 536 109 691 69 721 84 789 66 906 112 1028 47 1080 68 1200 9V240H0Z" fill="url(#distance)"/>
+  <path d="M0 55Q118 77 236 126T497 142Q679 97 818 134Q918 161 1046 103Q1147 58 1200 68V240H0Z" fill="#bbcfb3"/>
+  <path d="M0 157Q204 83 413 136T802 150Q1049 83 1200 114V240H0Z" fill="#e2cf9d"/>
+  <use href="#grove" transform="translate(976 129) scale(.83)"/>
+  <use href="#house" transform="translate(1004 131) scale(.84)"/>
+  <use href="#cypress" transform="translate(1108 132) scale(.92)"/>
+  <path d="M0 146Q157 86 323 151T607 183Q991 86 1200 140V240H0Z" fill="#92b49c"/>
+  <g stroke="#f0e2ba" fill="none" stroke-width="2">
+    <path d="M592 212Q912 129 1045 131M668 213Q921 134 1045 131M747 219Q945 138 1045 131M831 218Q966 137 1045 131M929 211Q994 142 1045 131"/>
+  </g>
+  <use href="#grove" transform="translate(107 163) scale(1.34)"/>
+  <use href="#cypress" transform="translate(197 178) scale(.84)"/>
+  <path d="M0 115Q102 141 236 171T529 193Q729 166 939 198Q1080 181 1200 137V240H0Z" fill="#769e87"/>
+  <path d="M0 166Q190 149 346 212Q504 191 706 216Q940 182 1200 190V240H0Z" fill="#537f72"/>
+</svg>

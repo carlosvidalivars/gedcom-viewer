@@ -1341,3 +1341,109 @@ fn generational_offset_places_children_below_parents_while_keeping_anchored_spou
         }
     }
 }
+
+#[test]
+fn ancestor_locations_collects_places_coordinates_and_excludes_descendants() {
+    let gedcom = "\
+0 HEAD
+1 CHAR UTF-8
+0 @I1@ INDI
+1 NAME Elena /Romero/
+1 SEX F
+1 BIRT
+2 DATE 1958
+2 PLAC Valencia, España
+3 MAP
+4 LATI N39.4699
+4 LONG W0.3763
+0 @I2@ INDI
+1 NAME Julián /Romero/
+1 SEX M
+1 BIRT
+2 DATE 1929
+2 PLAC Caudete, Albacete, España
+0 @I3@ INDI
+1 NAME Inés /Vidal/
+1 SEX F
+1 DEAT
+2 DATE 2018
+2 PLAC Alicante, España
+0 @I4@ INDI
+1 NAME Arturo /Romero/
+1 SEX M
+0 @I5@ INDI
+1 NAME Mateo /Navarro/
+1 SEX M
+1 BIRT
+2 DATE 1985
+2 PLAC Madrid, España
+0 @F1@ FAM
+1 HUSB @I2@
+1 WIFE @I3@
+1 CHIL @I1@
+1 MARR
+2 DATE 1955
+2 PLAC Caudete, Albacete, España
+0 @F2@ FAM
+1 HUSB @I4@
+1 CHIL @I2@
+0 @F3@ FAM
+1 WIFE @I1@
+1 CHIL @I5@
+0 TRLR
+";
+    let tree = Tree::parse(gedcom.as_bytes()).ok().unwrap();
+    let result = json(&tree.ancestor_locations("@I1@").unwrap());
+    assert_eq!(result["root"]["id"], "@I1@");
+    assert_eq!(result["totalAncestors"], 3);
+    let people = result["people"].as_array().unwrap();
+    let ids: Vec<_> = people.iter().map(|p| p["id"].as_str().unwrap()).collect();
+    // Includes central person + parents with places; excludes @I4@ (no places) and @I5@ (descendant)
+    assert_eq!(ids, vec!["@I1@", "@I2@", "@I3@"]);
+
+    let elena = &people[0];
+    assert_eq!(elena["generation"], 0);
+    let elena_birt = &elena["places"][0];
+    assert_eq!(elena_birt["place"], "Valencia, España");
+    assert!((elena_birt["lat"].as_f64().unwrap() - 39.4699).abs() < 1e-4);
+    assert!((elena_birt["lng"].as_f64().unwrap() - (-0.3763)).abs() < 1e-4);
+
+    let julian = &people[1];
+    assert_eq!(julian["generation"], 1);
+    assert_eq!(julian["places"].as_array().unwrap().len(), 2); // BIRT + MARR
+}
+
+#[test]
+fn card_summary_includes_hidden_children_and_personal_evidence() {
+    let input = r#"0 HEAD
+1 GEDC
+2 VERS 5.5.1
+0 @I1@ INDI
+1 NAME Luz /Ríos/
+1 BIRT
+2 DATE 1950
+1 OCCU Profesora
+1 RESI
+2 PLAC Lugo
+2 DATE 1978
+1 SOUR @S1@
+1 NOTE Testimonio familiar
+0 @I2@ INDI
+1 NAME Julia /Ríos/
+0 @F1@ FAM
+1 WIFE @I1@
+1 CHIL @I2@
+0 @S1@ SOUR
+1 TITL Padrón
+0 TRLR
+"#;
+    let tree = Tree::parse(input.as_bytes()).unwrap();
+    let layout = json(&tree.layout("@I1@", "ancestors", 1, "{}", false).unwrap());
+    assert_eq!(layout["nodes"].as_array().unwrap().len(), 1);
+    let card = &layout["nodes"][0];
+    assert_eq!(card["childCount"], 1);
+    assert_eq!(card["sourceCount"], 1);
+    assert_eq!(card["noteCount"], 1);
+    assert_eq!(card["milestone"]["kind"], "RESI");
+    assert_eq!(card["milestone"]["place"], "Lugo");
+}

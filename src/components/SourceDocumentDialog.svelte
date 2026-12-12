@@ -140,11 +140,11 @@
   .document-links { display: flex; flex-wrap: wrap; gap: 8px 16px; }
   .document-text {
     min-height: min(20dvh, 160px); max-height: 65dvh; overflow: auto; margin: 0; padding: 14px;
-    border: 1px solid var(--line); border-radius: 8px; background: #f8f7f1;
+    border: 1px solid var(--line); border-radius: 8px; background: #f6f9f8;
     white-space: pre-wrap; overflow-wrap: anywhere;
   }
   iframe {
     display: block; width: 100%; height: min(68dvh, 760px); min-height: 220px;
-    border: 1px solid var(--line); border-radius: 8px; background: #f1f0e9;
+    border: 1px solid var(--line); border-radius: 8px; background: #eff4f2;
   }
 </style>

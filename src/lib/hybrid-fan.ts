@@ -1,11 +1,13 @@
 import { BitmapText, CanvasTextMetrics, Container, Graphics, Text, TextStyle } from 'pixi.js';
-import { displayName, life } from './format';
+import { displayName, life, marriageLocality } from './format';
 import { accent, cardH, cardOutlineBaseWidth, cardOutlineColor, displayFontFamily, generationColors } from './person-card';
+import { fitName, paintName, type NameLayout } from './name-layout';
+import type { CardLevel } from './zoom';
 import type { Bounds, Point } from './tree-routing';
 import type { Layout, TreeNode } from './types';
 
-const lineColor = 0x6b563b;
-const mutedColor = 0x5e5a52;
+const lineColor = 0x53756b;
+const mutedColor = 0x48615a;
 const fontFamily = ['Manrope Variable', 'system-ui', 'sans-serif'];
 const atlasText = /^[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}\p{Mark}\p{Number}\p{Punctuation}\p{Symbol}\s]+$/u;
 
@@ -31,6 +33,12 @@ export type HybridFan = {
   bounds: Bounds;
 };
 
+const labelFontScale: Record<CardLevel, number> = {
+  years: 1.15,
+  details: 1,
+  story: 0.92,
+};
+
 const styleCache = new Map<string, TextStyle>();
 function getStyle(fontSize: number, fontWeight: '500' | '600' | '700') {
   const key = `${fontSize}:${fontWeight}`;
@@ -53,47 +61,6 @@ function makeText(value: string, font: TextStyle, color: number) {
 
 function measure(value: string, font: TextStyle) {
   return CanvasTextMetrics.measureText(value, font).width;
-}
-
-function truncate(value: string, maxWidth: number, font: TextStyle): string {
-  const clean = value.slice(0, 256).trim().replace(/\s+/gu, ' ');
-  if (measure(clean, font) <= maxWidth) return clean;
-  const parts = CanvasTextMetrics.graphemeSegmenter(clean);
-  let low = 0;
-  let high = parts.length;
-  while (low < high) {
-    const mid = (low + high + 1) >>> 1;
-    if (measure(parts.slice(0, mid).join('') + '…', font) <= maxWidth) low = mid;
-    else high = mid - 1;
-  }
-  if (low === 0) return '';
-  return parts.slice(0, low).join('').trimEnd() + '…';
-}
-
-function wrapTwoLines(value: string, maxWidth: number, font: TextStyle): string[] {
-  const clean = value.slice(0, 256).trim().replace(/\s+/gu, ' ');
-  if (measure(clean, font) <= maxWidth) return [clean];
-  const words = clean.split(' ');
-  if (words.length >= 2) {
-    let bestSplit = -1;
-    let bestMax = Infinity;
-    for (let i = 1; i < words.length; i++) {
-      const a = words.slice(0, i).join(' ');
-      const b = words.slice(i).join(' ');
-      const w = Math.max(measure(a, font), measure(b, font));
-      if (w < bestMax) {
-        bestMax = w;
-        bestSplit = i;
-      }
-    }
-    if (bestSplit > 0) {
-      const first = truncate(words.slice(0, bestSplit).join(' '), maxWidth, font);
-      const second = truncate(words.slice(bestSplit).join(' '), maxWidth, font);
-      return [first, second].filter(Boolean);
-    }
-  }
-  const single = truncate(clean, maxWidth, font);
-  return single ? [single] : [];
 }
 
 function ringThickness(level: number) {
@@ -267,7 +234,7 @@ export function drawHybridFan(
   fan: HybridFan,
   selected: string,
   focusKey: string,
-  showDetails: boolean,
+  labelLevel: CardLevel,
   outlineWidth = cardOutlineBaseWidth,
 ): Container {
   const root = new Container();
@@ -287,6 +254,7 @@ export function drawHybridFan(
   stem.circle(fan.cx, stemTopY, 3).fill(stemColor);
 
   let selectedWedge: FanWedge | undefined;
+  const fontScale = labelFontScale[labelLevel];
 
   for (const w of fan.wedges) {
     const palette = generationColors(w.node.generation);
@@ -304,71 +272,95 @@ export function drawHybridFan(
     const radialLen = w.rOuter - w.rInner;
     const tangential = arcLen >= radialLen * 0.85;
 
-    const name = displayName(w.node);
-    const years = showDetails ? life(w.node.birth, w.node.death) : '';
+    const name = labelLevel === 'years' ? w.node.name : displayName(w.node);
+    const years = life(w.node.birth, w.node.death);
+    const birthplace = labelLevel === 'story' ? marriageLocality(w.node.birthPlace) : '';
 
     if (tangential) {
       const innerChord = (w.rInner + radialLen * 0.28) * dAngle;
       const maxW = Math.max(24, innerChord - 18);
       if (maxW < 26) continue;
-      const fontSize = maxW >= 140 ? 17 : maxW >= 90 ? 14 : 12;
+      const base = maxW >= 140 ? 17 : maxW >= 90 ? 14 : 12;
+      const fontSize = Math.max(9, Math.round(base * fontScale));
       const nameFont = getStyle(fontSize, '700');
-      const lines = radialLen >= 68 ? wrapTwoLines(name, maxW, nameFont) : [truncate(name, maxW, nameFont)].filter(Boolean);
-      if (!lines.length) continue;
+      const availableH = radialLen - 10;
+      const { lines, scale } = fitName(name, maxW, availableH, fontSize + 4, value => measure(value, nameFont), 3);
+      const lineH = (fontSize + 4) * scale;
+      const yearsFont = getStyle(Math.max(9, Math.min(13, fontSize - 4)), '500');
+      const trimmedYears = years && measure(years, yearsFont) <= maxW ? years : '';
+      const localityFont = getStyle(Math.max(9, Math.min(12, fontSize - 5)), '500');
+      const trimmedBirthplace = birthplace && measure(birthplace, localityFont) <= maxW ? birthplace : '';
+      const nameH = lines.length * lineH;
+      const includeYears = Boolean(trimmedYears) && nameH + 16 <= availableH;
+      const includeBirthplace = Boolean(trimmedBirthplace) && nameH + (includeYears ? 16 : 0) + 15 <= availableH;
 
+      const totalH = nameH + (includeYears ? 16 : 0) + (includeBirthplace ? 15 : 0);
       const group = new Container();
       group.position.set(w.centroid.x, w.centroid.y);
       group.rotation = w.midAngle + Math.PI / 2;
 
-      const lineH = fontSize + 4;
-      const showYears = Boolean(years) && radialLen >= (lines.length * lineH + 22);
-      const totalH = lines.length * lineH + (showYears ? 16 : 0);
       let yCursor = -totalH / 2 + lineH / 2;
-
       for (const line of lines) {
         const label = makeText(line, nameFont, palette.ink);
+        label.scale.set(scale);
         label.position.set(0, yCursor);
         group.addChild(label);
         yCursor += lineH;
       }
-      if (showYears) {
-        const yearsFont = getStyle(12, '500');
-        const trimmedYears = truncate(years, maxW, yearsFont);
-        if (trimmedYears) {
-          const yearsLabel = makeText(trimmedYears, yearsFont, mutedColor);
-          yearsLabel.position.set(0, yCursor + 2);
-          group.addChild(yearsLabel);
-        }
+      if (includeYears) {
+        const yearsLabel = makeText(trimmedYears, yearsFont, mutedColor);
+        yearsLabel.position.set(0, yCursor + 2);
+        group.addChild(yearsLabel);
+        yCursor += 16;
       }
+      if (includeBirthplace) {
+        const localityLabel = makeText(trimmedBirthplace, localityFont, mutedColor);
+        localityLabel.position.set(0, yCursor + 2);
+        group.addChild(localityLabel);
+      }
+
       labels.addChild(group);
     } else {
-      if (arcLen < 14) continue;
       const maxW = radialLen - 16;
-      const fontSize = Math.max(9, Math.min(14, Math.floor(arcLen * 0.5)));
+      const base = Math.max(9, Math.min(14, Math.floor(arcLen * 0.5)));
+      const fontSize = Math.min(16, Math.max(9, Math.round(base * fontScale)));
       const nameFont = getStyle(fontSize, '700');
-      const line = truncate(name, maxW, nameFont);
-      if (!line) continue;
+      const { lines, scale } = fitName(name, maxW, arcLen * 0.8, fontSize + 2, value => measure(value, nameFont), 3);
+      const yearsFont = getStyle(Math.max(9, fontSize - 2), '500');
+      const trimmedYears = years && measure(years, yearsFont) <= maxW ? years : '';
+      const localityFont = getStyle(Math.max(9, fontSize - 3), '500');
+      const trimmedBirthplace = birthplace && measure(birthplace, localityFont) <= maxW ? birthplace : '';
+      const blockH = fontSize + 2;
+      const nameH = blockH * lines.length * scale;
+      const includeYears = Boolean(trimmedYears) && arcLen >= nameH + blockH + 4;
+      const includeBirthplace = Boolean(trimmedBirthplace) && arcLen >= nameH + blockH * (includeYears ? 2 : 1) + 6;
 
+      const totalH = nameH + blockH * ((includeYears ? 1 : 0) + (includeBirthplace ? 1 : 0));
       const group = new Container();
       group.position.set(w.centroid.x, w.centroid.y);
       group.rotation = w.midAngle > -Math.PI / 2 ? w.midAngle : w.midAngle + Math.PI;
 
-      const showYears = Boolean(years) && arcLen >= 34;
-      if (showYears) {
-        const yearsFont = getStyle(Math.max(9, fontSize - 2), '500');
-        const trimmedYears = truncate(years, maxW, yearsFont);
+      let yCursor = -totalH / 2;
+      for (const line of lines) {
         const nameLabel = makeText(line, nameFont, palette.ink);
-        nameLabel.position.set(0, trimmedYears ? -(fontSize * 0.55) : 0);
+        nameLabel.scale.set(scale);
+        nameLabel.position.set(0, yCursor + blockH * scale / 2);
         group.addChild(nameLabel);
-        if (trimmedYears) {
-          const yearsLabel = makeText(trimmedYears, yearsFont, mutedColor);
-          yearsLabel.position.set(0, fontSize * 0.62);
-          group.addChild(yearsLabel);
-        }
-      } else {
-        const nameLabel = makeText(line, nameFont, palette.ink);
-        group.addChild(nameLabel);
+        yCursor += blockH * scale;
       }
+      yCursor += blockH / 2;
+      if (includeYears) {
+        const yearsLabel = makeText(trimmedYears, yearsFont, mutedColor);
+        yearsLabel.position.set(0, yCursor);
+        group.addChild(yearsLabel);
+        yCursor += blockH;
+      }
+      if (includeBirthplace) {
+        const localityLabel = makeText(trimmedBirthplace, localityFont, mutedColor);
+        localityLabel.position.set(0, yCursor);
+        group.addChild(localityLabel);
+      }
+
       labels.addChild(group);
     }
   }
@@ -390,6 +382,7 @@ export function drawOverviewFan(
   x: number,
   y: number,
   scale: number,
+  layouts: WeakMap<TreeNode, NameLayout>,
 ) {
   context.save();
   context.globalAlpha = 1;
@@ -415,6 +408,17 @@ export function drawOverviewFan(
     context.strokeStyle = cssColor(cardOutlineColor(w.node.generation));
     context.lineWidth = Math.max(0.85, 1.2 * scale);
     context.stroke();
+    const radial = w.rOuter - w.rInner;
+    const arc = (w.rInner + radial * 0.34) * (w.endAngle - w.startAngle);
+    const across = arc >= radial * 0.85;
+    let layout = layouts.get(w.node);
+    if (!layout) {
+      layout = fitName(w.node.name, across ? arc * 0.92 : radial - 10, across ? radial - 12 : arc * 0.92,
+        40, value => context.measureText(value).width);
+      layouts.set(w.node, layout);
+    }
+    const rotation = across ? w.midAngle + Math.PI / 2 : w.midAngle + (w.midAngle < -Math.PI / 2 ? Math.PI : 0);
+    paintName(context, layout, x + w.centroid.x * scale, y + w.centroid.y * scale, scale, '#173832', rotation);
     if (w.node.key === selected) selectedWedge = w;
   }
 

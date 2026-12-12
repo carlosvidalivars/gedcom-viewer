@@ -3,7 +3,7 @@
   import { ArrowDown, ArrowRight, ArrowUp, CalendarDays, Crosshair, FileText, Fingerprint, GitBranch, MapPin, X } from '@lucide/svelte';
   import Attachments from './Attachments.svelte';
   import SourceDocumentDialog from './SourceDocumentDialog.svelte';
-  import { displayName, eventNames, initials, life } from '../lib/format';
+  import { displayName, eventNames, life } from '../lib/format';
   import { externalMedia } from '../lib/github';
   import type { RepositoryContext } from '../lib/github';
   import type { LocalMedia } from '../lib/photo-source';
@@ -29,13 +29,29 @@
   const birth = $derived(details?.events.find(event => event.kind === 'BIRT'));
   const death = $derived(details?.events.find(event => event.kind === 'DEAT'));
   const otherEvents = $derived(details?.events.filter(event => event !== birth && event !== death) ?? []);
+
+  let swipeStart: { x: number; y: number } | undefined;
+
+  function beginSwipe(event: TouchEvent) {
+    const finger = event.touches[0];
+    swipeStart = event.touches.length === 1 ? { x: finger.clientX, y: finger.clientY } : undefined;
+  }
+
+  function endSwipe(event: TouchEvent) {
+    const start = swipeStart;
+    swipeStart = undefined;
+    if (!start || event.touches.length || !matchMedia('(max-width: 680px) and (orientation: portrait)').matches) return;
+    const finger = event.changedTouches[0];
+    const down = finger.clientY - start.y;
+    if (down > 55 && down > Math.abs(finger.clientX - start.x)) close();
+  }
 </script>
 
 {#snippet sourceEntry(source: Source)}
   {@const links = [...new Set(source.links.map(externalMedia).filter(link => link !== undefined))]}
   <div class="source-entry">
     {#if source.media.length || links.length}
-      <button class="relative" type="button" aria-haspopup="dialog" onclick={(event) => {
+      <button class="link-row" type="button" aria-haspopup="dialog" onclick={(event) => {
         sourceButton = event.currentTarget;
         openSource = { ...source, links };
       }}>
@@ -48,10 +64,9 @@
 {/snippet}
 
 <aside class="person-panel" aria-label="Ficha de persona">
-  <div class="panel-bar"><span><Fingerprint size={16} /> Ficha personal</span><button type="button" class="icon-button panel-close" aria-label="Cerrar ficha" onclick={close}><X size={17} /></button></div>
+  <div class="panel-bar" role="presentation" ontouchstart={beginSwipe} ontouchend={endSwipe} ontouchcancel={() => { swipeStart = undefined; }}><span><Fingerprint size={16} /> Ficha personal</span><button type="button" class="icon-button panel-close" aria-label="Cerrar ficha" onclick={close}><X size={17} /></button></div>
   {#if details}
     <div class="profile">
-      <div class:rose={details.sex === 'F'} class="avatar">{initials(details.name)}</div>
       <h2>{displayName(details)}</h2>
       {#if details.alternateNames?.length}<p class="profile-alternate-names">{details.alternateNames.join(' · ')}</p>{/if}
       {#if birth?.date || death?.date}<p class="profile-dates">{life(birth?.date ?? '', death?.date ?? '')}</p>{/if}
@@ -87,7 +102,7 @@
             {#if family.adults.length}
               <h4>{family.role === 'child' ? 'Progenitores' : 'Pareja'}</h4>
               {#each family.adults as person (person.id)}
-                <button class="relative" type="button" onclick={() => select(person.id)}><span>{displayName(person)}</span><ArrowRight size={14} /></button>
+                <button class="link-row" type="button" onclick={() => select(person.id)}><span>{displayName(person)}</span><ArrowRight size={14} /></button>
               {/each}
             {/if}
             {#each family.events as event}
@@ -96,7 +111,7 @@
             {#if family.children.length}
               <h4>{family.role === 'child' ? 'Hermanos' : 'Hijos'}</h4>
               {#each family.children as person (person.id)}
-                <button class="relative" type="button" onclick={() => select(person.id)}><span>{displayName(person)}</span><ArrowRight size={14} /></button>
+                <button class="link-row" type="button" onclick={() => select(person.id)}><span>{displayName(person)}</span><ArrowRight size={14} /></button>
               {/each}
             {/if}
             {#if family.notes.length || family.sources.length || family.media.length}
@@ -120,7 +135,7 @@
           {#if path.length}
             <ol class="kinship-steps">
               {#each path as step (step.id)}
-                <li><button class="relative" type="button" onclick={() => select(step.id)}><span>{displayName(step)}</span><ArrowRight size={14} /></button><small>{step.relation}</small></li>
+                <li><button class="link-row" type="button" onclick={() => select(step.id)}><span>{displayName(step)}</span><ArrowRight size={14} /></button><small>{step.relation}</small></li>
               {/each}
             </ol>
           {:else}<p class="quiet">No se encontró un vínculo familiar.</p>{/if}
@@ -139,7 +154,7 @@
         {@render sourceEntry(source)}
       {/each}</section>
     {/if}
-    <div class="panel-id">{details.id}</div>
+    <div class="panel-id">ID GEDCOM · {details.id}</div>
   {:else}
     <div class="panel-placeholder">Selecciona una persona en el árbol o en la búsqueda.</div>
   {/if}

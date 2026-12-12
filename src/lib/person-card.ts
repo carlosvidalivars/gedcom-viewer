@@ -1,25 +1,27 @@
 import { BitmapText, CanvasTextMetrics, Container, Graphics, Sprite, Text, TextStyle } from 'pixi.js';
+import { fitName } from './name-layout';
+import type { CardLevel } from './zoom';
 import type { Texture } from 'pixi.js';
-import { cardDate, displayName, life, marriageLocality } from './format';
+import { cardDate, displayName, eventNames, life, marriageLocality } from './format';
 import type { MarriageCaption, MarriageLabel } from './tree-routing';
 import type { Direction, TreeNode, Union } from './types';
 
 export const cardW = 258;
 export const cardH = 146;
-export const accent = 0x843e42;
+export const accent = 0xac413b;
 export const cardOutlineBaseWidth = 1.05;
 
 const generations = [
-  { fill: 0xf3e6ce, border: 0x8c4f4b, ink: 0x612f31 },
-  { fill: 0xf0e9d1, border: 0x63704a, ink: 0x414d32 },
-  { fill: 0xe9e9dc, border: 0x527178, ink: 0x354e53 },
-  { fill: 0xf3e8cc, border: 0x9b713a, ink: 0x674921 },
-  { fill: 0xebe4da, border: 0x74617a, ink: 0x514258 },
-  { fill: 0xf1e4d4, border: 0x9c5e40, ink: 0x693e2b },
-  { fill: 0xece7d2, border: 0x797342, ink: 0x524c2d },
-  { fill: 0xe7e6d9, border: 0x546986, ink: 0x384b64 },
-  { fill: 0xf1e6da, border: 0x97636d, ink: 0x643e49 },
-  { fill: 0xe7e8d9, border: 0x567566, ink: 0x395347 },
+  { fill: 0xfff2ec, border: 0xb57462, ink: 0x612f31 },
+  { fill: 0xe6f6ed, border: 0x4c8973, ink: 0x414d32 },
+  { fill: 0xeaf5fb, border: 0x618ca1, ink: 0x354e53 },
+  { fill: 0xfff6dc, border: 0x9b713a, ink: 0x674921 },
+  { fill: 0xf3effc, border: 0x74617a, ink: 0x514258 },
+  { fill: 0xfff0e5, border: 0x9c5e40, ink: 0x693e2b },
+  { fill: 0xf5f7df, border: 0x797342, ink: 0x524c2d },
+  { fill: 0xeef2ff, border: 0x546986, ink: 0x384b64 },
+  { fill: 0xfceff5, border: 0x97636d, ink: 0x643e49 },
+  { fill: 0xe5f6f5, border: 0x567566, ink: 0x395347 },
 ];
 
 export function generationColors(generation: number) {
@@ -32,8 +34,8 @@ export function cardOutlineColor(generation: number) {
   return generationColors(generation).border;
 }
 
-const ink = 0x30271e;
-const muted = 0x625746;
+const ink = 0x163831;
+const muted = 0x485f59;
 const fontFamily = ['Manrope Variable', 'system-ui', 'sans-serif'];
 export const displayFontFamily = ['Newsreader Variable', 'Georgia', 'serif'];
 
@@ -42,11 +44,11 @@ function style(fontSize: number, fontWeight: '500' | '600' | '700', lineHeight =
 }
 
 const nameStyle = style(23, '700', 22, displayFontFamily);
-const compactNameSize = 25;
-export const compactLineHeight = 26;
-export const compactNameWidth = 232;
-const compactNameStyle = style(compactNameSize, '700', compactLineHeight, displayFontFamily);
-export const compactFont = `700 ${compactNameSize}px "Newsreader Variable", Georgia, serif`;
+const compactNameStyle = style(27, '700', 28, displayFontFamily);
+const yearsStyle = style(20, '600', 24);
+const storyNameStyle = style(18, '700', 18, displayFontFamily);
+const storyLabelStyle = style(10, '700', 12);
+const storyValueStyle = style(11, '600', 13);
 const detailsStyle = style(14, '500');
 const denseDetailsStyle = style(12, '500');
 const marriageHeaderHeight = 23;
@@ -60,9 +62,11 @@ const identifierStyle = style(11, '500');
 const atlasText = /^[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}\p{Mark}\p{Number}\p{Punctuation}\p{Symbol}\s]+$/u;
 
 function text(value: string, x: number, y: number, font: TextStyle, color = ink) {
-  const label = atlasText.test(value)
+  // At close range individual glyphs from the shared atlas become visibly soft.
+  const story = font === storyNameStyle || font === storyLabelStyle || font === storyValueStyle;
+  const label = !story && atlasText.test(value)
     ? new BitmapText({ text: value, style: font })
-    : new Text({ text: value, style: font, resolution: 1.5 });
+    : new Text({ text: value, style: font, resolution: story ? 3 : 1.5 });
   label.tint = color;
   label.position.set(x, y);
   return label;
@@ -95,7 +99,7 @@ function ellipsis(value: string, width: number, font: TextStyle) {
 }
 
 function wrapName(name: string, width: number, font: TextStyle) {
-  const value = singleLine(name);
+  const value = name.trim().replace(/\s+/gu, ' ');
   const fullWidth = measure(value, font);
   if (fullWidth <= width) return { lines: [value], scale: 1 };
   const nicknameStart = value.lastIndexOf(' (');
@@ -108,13 +112,9 @@ function wrapName(name: string, width: number, font: TextStyle) {
   const parts = boundary > 0 && tail && !tail.startsWith(' ') && !prefix.endsWith(' ')
     ? [prefix.slice(0, boundary), value.slice(boundary + 1)]
     : [prefix.trimEnd(), tail.trimStart()];
-  const lines = parts.map(part => ellipsis(part, width / 0.78, font));
+  const lines = parts;
   const scale = Math.min(1, width / Math.max(...lines.map(line => measure(line, font))));
   return { lines, scale };
-}
-
-export function compactName(name: string) {
-  return wrapName(name, compactNameWidth, compactNameStyle);
 }
 
 function drawAttachedTab(graphics: Graphics, left: number, top: number, right: number, bottom: number, radius: number) {
@@ -183,7 +183,7 @@ export function marriageCaption(union: Union, maxWidth = 364): MarriageCaption {
 
 export function drawMarriageMark(graphics: Graphics, x: number, y: number, color: number, joined: boolean) {
   const highlighted = color === accent;
-  const fillColor = highlighted ? 0xf5e4d6 : 0xf8efd9;
+  const fillColor = highlighted ? 0xffe6df : 0xfffdf9;
   const borderColor = highlighted ? accent : 0xb39766;
   const ringPrimary = highlighted ? accent : 0xb38a3e;
   const ringSecondary = highlighted ? 0xa66150 : 0xc9a050;
@@ -208,7 +208,7 @@ export function drawMarriageCaption(label: MarriageLabel, color: number) {
   const x = (left + right) / 2;
   const width = right - left;
   const highlighted = color === accent;
-  const fillColor = highlighted ? 0xf5e4d6 : 0xf8efd9;
+  const fillColor = highlighted ? 0xffe6df : 0xfffdf9;
   const borderColor = highlighted ? accent : 0xb39766;
   const ringPrimary = highlighted ? accent : 0xb38a3e;
   const ringSecondary = highlighted ? 0xa66150 : 0xc9a050;
@@ -352,46 +352,92 @@ function drawShield(graphics: Graphics, x: number, y: number, color: number, sca
     .circle(x + 4.5 * scale, y + 1.5 * scale, scale).fill(0xf1dba4);
 }
 
+function drawStory(card: Container, shape: Graphics, node: TreeNode, color: number, portrait?: Texture) {
+  const titleX = portrait ? -65 : -112;
+  const titleWidth = 112 - titleX;
+  if (portrait) addPortrait(card, portrait, -113, -61, color);
+  const title = wrapName(displayName(node), titleWidth, storyNameStyle);
+  title.lines.forEach((line, i) => {
+    const label = text(line, titleX, -62 + i * 18, storyNameStyle, ink);
+    label.scale.x = title.scale;
+    card.addChild(label);
+  });
+  const alternate = node.alternateNames?.join(' · ');
+  const subtitle = [node.occupation, alternate].filter(Boolean).join(' · ');
+  if (subtitle && title.lines.length === 1) {
+    card.addChild(text(ellipsis(subtitle, titleWidth, storyValueStyle), titleX, -41, storyValueStyle, muted));
+  }
+
+  const rows: [string, string][] = [];
+  function add(label: string, ...parts: string[]) {
+    const value = parts.filter(Boolean).join(' · ');
+    if (value) rows.push([label, value]);
+  }
+  add('Nació', cardDate(node.birth), node.birthPlace);
+  if (title.lines.length > 1 && subtitle) add(node.occupation ? 'Profesión' : 'Alias', subtitle);
+  const event = node.milestone;
+  if (event) add(eventNames[event.kind] ?? event.kind, cardDate(event.date), event.value, event.place);
+  add('Falleció', cardDate(node.death), node.deathPlace);
+  const lineHeight = rows.length > 3 ? 15 : 19;
+  const first = 12 - (rows.length - 1) * lineHeight / 2;
+  if (rows.length > 1) {
+    shape.moveTo(-111, first).lineTo(-111, first + (rows.length - 1) * lineHeight)
+      .stroke({ width: 1, color, alpha: 0.45 });
+  }
+  const labelWidth = Math.min(75, Math.max(38, ...rows.map(([label]) => measure(label, storyLabelStyle) + 1)));
+  const valueX = -104 + labelWidth + 6;
+  rows.forEach(([label, value], i) => {
+    const cy = first + i * lineHeight;
+    shape.circle(-111, cy, 2.4).fill(color);
+    card.addChild(text(ellipsis(label, labelWidth, storyLabelStyle), -104, cy - 6, storyLabelStyle, color));
+    card.addChild(text(ellipsis(value, 114 - valueX, storyValueStyle), valueX, cy - 6.5, storyValueStyle, ink));
+  });
+  shape.moveTo(-114, 46).lineTo(114, 46).stroke({ width: 0.8, color, alpha: 0.35 });
+  const counts = [
+    node.childCount && (node.childCount === 1 ? '1 hijo' : node.childCount + ' hijos'),
+    node.sourceCount && (node.sourceCount === 1 ? '1 fuente' : node.sourceCount + ' fuentes'),
+    node.noteCount && (node.noteCount === 1 ? '1 nota' : node.noteCount + ' notas'),
+  ].filter(Boolean);
+  const summary = [node.uncertain ? 'Provisional' : '', ...counts].filter(Boolean).join('   ·   ');
+  const footer = text(ellipsis(summary || node.id, 226, storyLabelStyle), 0, 52, storyLabelStyle, color);
+  footer.anchor.x = 0.5;
+  card.addChild(footer);
+}
+
 export function drawPersonCard(node: TreeNode, options: {
-  active: boolean; root: boolean; detailed: boolean; lifespan: boolean;
+  active: boolean; root: boolean; level: CardLevel;
   branchControls: boolean; portrait?: Texture; collapsed: Readonly<Partial<Record<Direction, string[]>>>;
   outlineWidth?: number;
 }) {
-  const { active, root, detailed, lifespan, branchControls, portrait, collapsed,
+  const { active, root, level, branchControls, portrait, collapsed,
     outlineWidth = cardOutlineBaseWidth } = options;
   const documented = !node.uncertain;
   const nameWithNicknames = displayName(node);
   const alternate = node.alternateNames?.join(' · ') ?? '';
   const card = new Container({ x: node.x, y: node.y });
   const palette = generationColors(node.generation);
-  const frameColor = active ? accent : palette.border;
+  const frameColor = active ? accent : root ? 0x14685c : palette.border;
   const outline = active ? Math.max(outlineWidth * 1.45, 1.8) : outlineWidth;
   const shape = new Graphics();
   const left = -cardW / 2;
   const top = -cardH / 2;
 
-  shape.roundRect(left + 2, top + 4, cardW, cardH, 4)
-    .fill({ color: 0x392919, alpha: documented ? 0.13 : 0.065 });
+  shape.roundRect(left + 2, top + 4, cardW, cardH, 12)
+    .fill({ color: 0x163e35, alpha: documented ? 0.08 : 0.065 });
   if (active) {
-    shape.roundRect(left - 4, top - 4, cardW + 8, cardH + 8, 6)
+    shape.roundRect(left - 4, top - 4, cardW + 8, cardH + 8, 16)
       .fill({ color: accent, alpha: 0.13 })
       .stroke({ width: 1, color: accent, alpha: 0.55 });
   }
-  shape.roundRect(left, top, cardW, cardH, 4)
-    .fill(documented ? palette.fill : 0xf7eedb);
+  shape.roundRect(left, top, cardW, cardH, 12)
+    .fill(documented ? palette.fill : 0xfffaf4);
   if (documented) {
-    shape.roundRect(left, top, cardW, cardH, 4)
+    shape.roundRect(left, top, cardW, cardH, 12)
       .stroke({ width: outline, color: frameColor });
-    shape.roundRect(left + 5, top + 5, cardW - 10, cardH - 10, 2)
-      .stroke({ width: 1, color: frameColor, alpha: 0.48 });
-    // The corner blocks evoke the inlaid ornament of printed cartouches.
-    for (const x of [left + 5, -left - 10]) {
-      for (const y of [top + 5, -top - 10]) {
-        shape.rect(x, y, 5, 5).fill(frameColor);
-      }
-    }
+    // A generation marker leaves the center clear for names and portraits.
+    shape.roundRect(left + 5, -12, 3, 24, 1.5).fill(frameColor);
   } else {
-    drawDashedRoundRect(shape, left, top, cardW, cardH, 4)
+    drawDashedRoundRect(shape, left, top, cardW, cardH, 12)
       .stroke({ width: outline, color: frameColor });
   }
 
@@ -413,7 +459,9 @@ export function drawPersonCard(node: TreeNode, options: {
   }
   card.addChild(shape);
 
-  if (detailed) {
+  if (level === 'story') {
+    drawStory(card, shape, node, active ? accent : palette.ink, portrait);
+  } else if (level === 'details') {
     if (portrait) addPortrait(card, portrait, -116, -59, frameColor);
     const nameWidth = portrait ? 182 : 230;
     const nameX = portrait ? 24 : 0;
@@ -476,34 +524,22 @@ export function drawPersonCard(node: TreeNode, options: {
       card.addChild(badge);
     }
   } else {
-    const { lines, scale } = compactName(nameWithNicknames);
-    const years = lifespan ? life(node.birth, node.death) : '';
-    const imageSpace = portrait ? portraitSize + 8 : 0;
-    const alternateHeight = alternate ? 18 : 0;
-    const yearsHeight = years ? 24 : 0;
-    if (documented && !portrait) {
-      drawShield(shape, 0, -53, frameColor, 1.35);
-      shape.moveTo(-58, -55).lineTo(-18, -55).moveTo(18, -55).lineTo(58, -55)
-        .stroke({ width: 1, color: frameColor, alpha: 0.48 });
-    }
-    const top = -(lines.length * compactLineHeight + alternateHeight + yearsHeight + imageSpace) / 2 + imageSpace + (documented && !portrait ? 11 : 0);
-    if (portrait) addPortrait(card, portrait, -portraitSize / 2, top - imageSpace, frameColor);
+    const years = life(node.birth, node.death);
+    const imageSpace = portrait ? portraitSize + 6 : 0;
+    const available = cardH - 12 - (years ? 28 : 0) - imageSpace;
+    const { lines, scale } = fitName(node.name, 228, available, 28, value => measure(value, compactNameStyle));
+    const lineHeight = 28 * scale;
+    const total = lines.length * lineHeight + (years ? 28 : 0) + imageSpace;
+    const top = -total / 2 + imageSpace;
+    if (portrait) addPortrait(card, portrait, -portraitSize / 2, -total / 2, frameColor);
     for (const [i, line] of lines.entries()) {
-      const name = text(line, 0, top + i * compactLineHeight, compactNameStyle, active ? 0x612f31 : ink);
+      const name = text(line, 0, top + i * lineHeight, compactNameStyle, active ? 0x612f31 : ink);
       name.anchor.x = 0.5;
-      name.scale.x = scale;
+      name.scale.set(scale);
       card.addChild(name);
     }
-    const subtitleTop = top + lines.length * compactLineHeight;
-    if (alternate) {
-      const label = text(ellipsis(alternate, compactNameWidth, detailsStyle), 0, subtitleTop, detailsStyle, muted);
-      label.anchor.x = 0.5;
-      card.addChild(label);
-    }
     if (years) {
-      const ruleY = subtitleTop + alternateHeight + 3;
-      drawOrnamentalRule(shape, ruleY, 34, frameColor, active ? accent : palette.ink);
-      const line = text(ellipsis(years, compactNameWidth, detailsStyle), 0, ruleY + 6, detailsStyle, muted);
+      const line = text(ellipsis(years, 226, yearsStyle), 0, top + lines.length * lineHeight + 4, yearsStyle, muted);
       line.anchor.x = 0.5;
       card.addChild(line);
     }

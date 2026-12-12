@@ -12,6 +12,10 @@ struct Event {
     date: String,
     place: String,
     value: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lat: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lng: Option<f64>,
 }
 
 #[derive(Default)]
@@ -86,7 +90,7 @@ pub struct Tree {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct PersonLabel<'a> {
+pub(crate) struct PersonLabel<'a> {
     id: &'a str,
     name: &'a str,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -148,7 +152,7 @@ struct Details<'a> {
 }
 
 impl Tree {
-    fn label(&self, i: usize) -> PersonLabel<'_> {
+    pub(crate) fn label(&self, i: usize) -> PersonLabel<'_> {
         let person = &self.people[i];
         PersonLabel {
             id: &person.id,
@@ -348,5 +352,9 @@ impl Tree {
 
     pub fn kinship(&self, from: &str, to: &str) -> Result<String, String> {
         Ok(graph::kinship(self, self.lookup(from)?, self.lookup(to)?))
+    }
+
+    pub fn ancestor_locations(&self, id: &str) -> Result<String, String> {
+        Ok(graph::ancestor_locations(self, self.lookup(id)?))
     }
 }

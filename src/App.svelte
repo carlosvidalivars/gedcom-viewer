@@ -1,20 +1,25 @@
 <script lang="ts">
+  import { onBackButtonPress } from '@tauri-apps/api/app';
+  import { isTauri } from '@tauri-apps/api/core';
+  import { compactViewport } from './lib/mobile';
   import { onMount, tick } from 'svelte';
   import { ArrowDown, ArrowUp, BookOpen, ChevronDown, CircleHelp, Crosshair, EllipsisVertical, Expand, FolderOpen, GitBranch,
-    GitFork, ImagePlus, Maximize, Minus, Plus, RefreshCw, Search, Shrink, SlidersHorizontal, Trees, Users, X } from '@lucide/svelte';
+    GitFork, ImagePlus, MapPin, Maximize, Minus, Plus, RefreshCw, Search, Shrink, SlidersHorizontal, Trees, Users, X, ScanSearch } from '@lucide/svelte';
+  import AncestorMapDialog from './components/AncestorMapDialog.svelte';
   import PersonPanel from './components/PersonPanel.svelte';
   import RepositoryDialog from './components/RepositoryDialog.svelte';
   import { tokenStorage, credentialAccount, forgetToken, readToken, rememberToken } from './lib/credentials';
   import { connectEngine } from './lib/engine';
   import { displayName } from './lib/format';
+  import { zoomLabels, type ZoomLevel } from './lib/zoom';
   import { clean, defaults, readSettings, repositoryKey, saveSettings, synchronize } from './lib/github';
   import type { Repo, RepositoryContext, Snapshot } from './lib/github';
   import { localMedia, portraitSource } from './lib/photo-source';
   import type { createRenderer } from './lib/renderer';
-  import type { Branches, Details, Direction, Kinship, Layout, Mode, PersonLabel, Stats, TreeNode } from './lib/types';
+  import type { AncestorLocations, Branches, Details, Direction, Kinship, Layout, Mode, PersonLabel, Stats, TreeNode } from './lib/types';
 
   let engine: ReturnType<typeof connectEngine>;
-  let renderer: Awaited<ReturnType<typeof createRenderer>> | undefined;
+  let renderer = $state.raw<Awaited<ReturnType<typeof createRenderer>>>();
   let host: HTMLDivElement;
   let fileInput: HTMLInputElement;
   let mediaInput: HTMLInputElement;
@@ -33,12 +38,15 @@
   let depth = $state(allGenerations);
   let branches = $state<Branches>({});
   let panel = $state(true);
+  const android = /Android/i.test(navigator.userAgent);
   let compact = $state(false);
+  let searchInput: HTMLInputElement;
   let mobilePopover = $state<'view' | 'menu' | null>(null);
   let fullscreen = $state(false);
   let enterFullscreenButton: HTMLButtonElement;
   let exitFullscreenButton = $state<HTMLButtonElement>();
   let zoom = $state(100);
+  let currentLevel: ZoomLevel = $state('details');
   let source = $state('Árbol de ejemplo');
   let status = $state('');
   let error = $state('');
@@ -53,6 +61,11 @@
   const findLocalMedia = $derived(localMedia(mediaFiles));
   let githubDialog = $state(false);
   let githubError = $state('');
+  let mapDialog = $state(false);
+  let mapLoading = $state(false);
+  let mapError = $state('');
+  let ancestorLocations = $state.raw<AncestorLocations>();
+  let mapRequest = 0;
   let tokenStoreLabel = $state<string>();
   let savedAccount = $state<string>();
   let diagnostics = $state(false);
@@ -87,17 +100,18 @@
 
   onMount(() => {
     mounted = true;
-    const media = window.matchMedia('(max-width: 680px)');
+    const media = window.matchMedia(compactViewport);
     compact = media.matches;
     if (compact) panel = false;
     const onMedia = (event: MediaQueryListEvent) => {
       compact = event.matches;
       if (!compact) mobilePopover = null;
+      else panel = false;
     };
     media.addEventListener('change', onMedia);
     engine = connectEngine();
     import('./lib/renderer').then(({ createRenderer }) =>
-      createRenderer(host, { select: selectFromTree, branch: toggleBranch, zoom: value => { zoom = value; } })
+      createRenderer(host, { select: selectFromTree, branch: toggleBranch, zoom: (value, nextLevel) => { zoom = value; currentLevel = nextLevel; } })
     ).then(result => {
       if (!mounted) { result.destroy(); return; }
       renderer = result;
@@ -198,6 +212,8 @@
     status = '';
     searching = false;
     diagnostics = false;
+    mapDialog = false;
+    ancestorLocations = undefined;
     await Promise.all([updateLayout('fit'), select(data.root, false, false, undefined, !compact)]);
   }
 
@@ -254,6 +270,7 @@
 
   function selectFromTree(node: TreeNode) {
     if (busy) return;
+    if (compact && fullscreen) fullscreen = false;
     if (lastTreeClick === node.key && selectionKey === node.key) {
       panel = true;
       refocus();
@@ -342,6 +359,7 @@
   }
 
   function pick(person: PersonLabel) {
+    if (compact) searchInput.blur();
     clearTimeout(blurTimer);
     searchRequest++;
     query = '';
@@ -370,6 +388,32 @@
       const result = await engine.request('kinship', { from: central, to: id });
       if (id === selection && central === focus && loaded === generation) path = result;
     } catch (e) { error = describe(e); }
+  }
+
+  async function openMap() {
+    if (busy || !stats || !focus) return;
+    mobilePopover = null;
+    const ticket = ++mapRequest;
+    const loaded = generation;
+    const central = focus;
+    mapDialog = true;
+    mapLoading = true;
+    mapError = '';
+    ancestorLocations = undefined;
+    try {
+      const result = await engine.request('ancestorLocations', { id: central });
+      if (ticket === mapRequest && loaded === generation) {
+        ancestorLocations = result;
+      }
+    } catch (e) {
+      if (ticket === mapRequest && loaded === generation) {
+        mapError = describe(e);
+      }
+    } finally {
+      if (ticket === mapRequest && loaded === generation) {
+        mapLoading = false;
+      }
+    }
   }
 
   function knownToken(settings: Repo) {
@@ -490,12 +534,33 @@
 
   async function toggleFullscreen() {
     fullscreen = !fullscreen;
+    if (fullscreen && compact) panel = false;
     await tick();
     (fullscreen ? exitFullscreenButton : enterFullscreenButton)?.focus({ preventScroll: true });
   }
 
+  // Leave native Back untouched on the main screen. While a surface is open,
+  // dismiss the topmost one, just as Escape would on the desktop.
+  const interceptBack = $derived(Boolean(githubDialog || mapDialog || mobilePopover || searching ||
+    (compact && panel) || fullscreen));
+  $effect(() => {
+    if (!android || !isTauri() || !interceptBack) return;
+    const listener = onBackButtonPress(() => {
+      const dialog = document.querySelector<HTMLDialogElement>('dialog[open]');
+      if (dialog) {
+        if (dialog.dispatchEvent(new Event('cancel', { cancelable: true }))) dialog.close();
+      } else if (searching) {
+        searching = false;
+        searchInput.blur();
+      } else if (mobilePopover) mobilePopover = null;
+      else if (compact && panel) closePanel();
+      else if (fullscreen) void toggleFullscreen();
+    }).catch(() => undefined);
+    return () => { void listener.then(handle => handle?.unregister()).catch(() => undefined); };
+  });
+
   function fullscreenKeys(event: KeyboardEvent) {
-    if (event.key !== 'Escape' || githubDialog || document.querySelector('dialog[open]')) return;
+    if (event.key !== 'Escape' || githubDialog || mapDialog || document.querySelector('dialog[open]')) return;
     if (mobilePopover) {
       event.preventDefault();
       mobilePopover = null;
@@ -514,11 +579,11 @@
 
 <div class="shell" class:tree-fullscreen={fullscreen}>
   <header class="topbar">
-    <div class="wordmark"><span class="brand-icon"><Trees size={22} strokeWidth={1.65} /></span><span class="brand-name">Linaje</span></div>
+    <div class="wordmark"><img class="brand-icon" src="./linaje.svg" alt="" /><span class="brand-name">Linaje</span></div>
     <div class="search-area">
       <div class="search-field">
         <Search size={18} />
-        <input aria-label="Buscar personas" placeholder={compact ? 'Buscar persona…' : 'Buscar por nombre o identificador'} bind:value={query}
+        <input bind:this={searchInput} enterkeyhint="search" autocapitalize="words" autocomplete="off" aria-label="Buscar personas" placeholder={compact ? 'Buscar persona…' : 'Buscar por nombre o identificador'} bind:value={query}
           disabled={!stats || busy} oninput={onSearch} onkeydown={searchKeys} role="combobox"
           aria-autocomplete="list" aria-expanded={searching} aria-controls={searching ? 'person-results' : undefined}
           aria-activedescendant={searching && resultIndex >= 0 ? `person-option-${resultIndex}` : undefined}
@@ -533,7 +598,7 @@
         </div>
       {/if}
     </div>
-    <input bind:this={fileInput} type="file" accept=".ged,.gedcom" class="sr-only" tabindex="-1" onchange={(event) => {
+    <input bind:this={fileInput} type="file" accept={android ? '*/*' : '.ged,.gedcom'} class="sr-only" tabindex="-1" onchange={(event) => {
       const input = event.currentTarget;
       void importFile(input.files?.[0]);
       input.value = '';
@@ -566,7 +631,7 @@
           <span class="popover-label">Vista del árbol</span>
           <div class="modes popover-modes" role="group" aria-label="Tipo de árbol">
             {#each modes as item (item.value)}
-              <button type="button" class:active={mode === item.value} aria-pressed={mode === item.value} disabled={!stats || busy} onclick={() => setMode(item.value)}>
+              <button type="button" class:active={mode === item.value} aria-pressed={mode === item.value} disabled={!stats || busy} onclick={() => { setMode(item.value); mobilePopover = null; }}>
                 <item.icon size={15} /> <span>{item.label}</span>
               </button>
             {/each}
@@ -574,7 +639,7 @@
         </div>
         <div class="popover-row">
           <button class="depth hybrid-toggle" type="button" aria-label="Vista híbrida" aria-pressed={hybrid} disabled={!stats || busy}
-            onclick={toggleHybrid}>
+            onclick={() => { toggleHybrid(); mobilePopover = null; }}>
             <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
               <path d="M2 10.5 A6 6 0 0 1 14 10.5 Z" />
               <path d="M5 10.5 A3 3 0 0 1 11 10.5" />
@@ -586,6 +651,10 @@
             <button class="depth siblings-toggle" type="button" aria-label="Mostrar hermanos" aria-pressed={showSiblings} disabled={!stats || busy}
               onclick={() => { showSiblings = !showSiblings; void updateLayout(); }}><Users size={15} /> Hermanos</button>
           {/if}
+        </div>
+        <div class="popover-row">
+          <button class="depth map-toggle" type="button" aria-label="Mapa de antepasados" disabled={!stats || !focus || busy}
+            onclick={() => void openMap()}><MapPin size={15} /> Mapa de antepasados</button>
         </div>
         <div class="popover-row">
           <label class="depth"><span>Niveles</span><select aria-label="Niveles de expansión" bind:value={depth} disabled={!stats || busy} onchange={() => updateLayout()}>
@@ -605,7 +674,7 @@
           <div class="popover-source-row">
             <div class="popover-source-text">
               <strong>{source}</strong>
-              {#if stats}<small>{stats.people.toLocaleString('es')} personas · {stats.families.toLocaleString('es')} familias</small>{/if}
+              {#if stats}<small>{stats.people.toLocaleString('es')} {stats.people === 1 ? 'persona' : 'personas'} · {stats.families.toLocaleString('es')} {stats.families === 1 ? 'familia' : 'familias'}</small>{/if}
             </div>
             {#if context}
               <button type="button" class="icon-button" aria-label="Sincronizar de nuevo" title="Sincronizar de nuevo" disabled={busy}
@@ -641,7 +710,7 @@
       <div><h1>Árbol familiar</h1><div class="source-line"><BookOpen size={14} aria-hidden="true" /><span>{source}</span>{#if context}<button type="button" class="icon-button sync-button" aria-label="Sincronizar de nuevo" title="Sincronizar de nuevo" disabled={busy} onclick={refresh}><RefreshCw size={14} /></button>
         {:else if localTree}<button type="button" class="icon-button sync-button" aria-label="Añadir carpeta de fotos y documentos" title="Añadir carpeta de fotos y documentos" disabled={busy} onclick={() => mediaInput.click()}><ImagePlus size={15} /></button>{/if}</div></div>
       {#if stats}
-        <div class="stats"><Users size={18} /><span><strong>{stats.people.toLocaleString('es')}</strong> personas</span><span class="stat-divider"></span><span><strong>{stats.families.toLocaleString('es')}</strong> familias</span></div>
+        <div class="stats"><Users size={18} /><span><strong>{stats.people.toLocaleString('es')}</strong> {stats.people === 1 ? 'persona' : 'personas'}</span><span class="stat-divider"></span><span><strong>{stats.families.toLocaleString('es')}</strong> {stats.families === 1 ? 'familia' : 'familias'}</span></div>
       {/if}
       <button class="icon-button secondary-button fullscreen-enter" type="button" aria-label="Ver árbol a pantalla completa"
         title="Ver árbol a pantalla completa" disabled={!layout || Boolean(graphicsError)} bind:this={enterFullscreenButton} onclick={toggleFullscreen}><Expand size={20} /></button>
@@ -663,6 +732,12 @@
             {/each}
           </div>
           <div class="tree-options">
+            <button class="depth map-toggle" type="button" aria-label="Mapa de antepasados" disabled={!stats || !focus || busy}
+              title="Ver mapa de ubicaciones de los antepasados"
+              onclick={() => void openMap()}>
+              <MapPin size={15} />
+              <span>Mapa</span>
+            </button>
             <button class="depth hybrid-toggle" type="button" aria-label="Vista híbrida" aria-pressed={hybrid} disabled={!stats || busy}
               title="Mostrar ascendientes en semicírculo"
               onclick={toggleHybrid}>
@@ -702,12 +777,22 @@
         <div class="tree-bottom">
           <div class="legend"><span class="marriage-key" aria-hidden="true"><svg viewBox="0 0 20 12" width="16" height="10" fill="none"><circle cx="7" cy="6" r="4" stroke="#b38a3e" stroke-width="1.5" /><circle cx="13" cy="6" r="4" stroke="#c9a050" stroke-width="1.5" /><path d="M9.6 2.8 A4 4 0 0 1 10.7 4.7" stroke="#fcf6e8" stroke-width="2.6" /><path d="M9.6 2.8 A4 4 0 0 1 10.7 4.7" stroke="#b38a3e" stroke-width="1.5" /></svg></span><span>Matrimonio</span>{#if hasUncertain}<span class="legend-divider"></span><span class="undocumented-key" aria-hidden="true"></span><span>Provisional / dudoso</span>{/if}<span class="legend-divider"></span><span>{layout?.nodes.length ?? 0} en vista</span></div>
           <div class="camera" role="group" aria-label="Controles del árbol">
-            <button type="button" class="icon-button camera-zoom" title="Alejar" aria-label="Alejar" onclick={() => renderer?.zoom(1 / 1.2)}><Minus size={16} /></button>
-            <span class="camera-zoom">{zoom}%</span>
-            <button type="button" class="icon-button camera-zoom" title="Acercar" aria-label="Acercar" onclick={() => renderer?.zoom(1.2)}><Plus size={16} /></button>
+            <button type="button" class="icon-button camera-zoom" title="Alejar" aria-label="Alejar" disabled={!renderer || !layout} onclick={() => renderer?.zoom(1 / 1.2)}><Minus size={16} /></button>
+            <label class="zoom-readout" title="Elegir nivel de detalle">
+              <b>{zoom}% <ChevronDown size={11} /></b><small>{zoomLabels[currentLevel]}</small>
+              <select aria-label="Nivel de detalle del árbol" disabled={!renderer || !layout} value={currentLevel}
+                onchange={(event) => renderer?.preset(event.currentTarget.value as ZoomLevel)}>
+                {#each Object.entries(zoomLabels) as [key, label]}
+                  <option value={key}>{label}</option>
+                {/each}
+              </select>
+            </label>
+            <button type="button" class="icon-button camera-zoom" title="Acercar" aria-label="Acercar" disabled={!renderer || !layout} onclick={() => renderer?.zoom(1.2)}><Plus size={16} /></button>
             <div class="camera-rule camera-zoom"></div>
-            <button type="button" class="icon-button" title="Ajustar a la vista" aria-label="Ajustar a la vista" onclick={() => renderer?.fit()}><Maximize size={16} /></button>
-            <button type="button" class="icon-button" title="Volver al centro" aria-label="Volver al centro" onclick={() => renderer?.center(focus)}><Crosshair size={17} /></button>
+            <button type="button" class="icon-button inspect-person" title="Acercar a la persona seleccionada" aria-label="Acercar a la persona seleccionada"
+              disabled={!renderer || !layout} onclick={() => renderer?.preset('story')}><ScanSearch size={17} /></button>
+            <button type="button" class="icon-button" title="Ajustar a la vista" aria-label="Ajustar a la vista" disabled={!renderer || !layout} onclick={() => renderer?.fit()}><Maximize size={16} /></button>
+            <button type="button" class="icon-button" title="Volver al centro" aria-label="Volver al centro" disabled={!renderer || !layout} onclick={() => renderer?.center(focus)}><Crosshair size={17} /></button>
           </div>
         </div>
       </div>
@@ -732,4 +817,6 @@
   {#if dragging}<div class="drop-overlay"><FolderOpen size={38} /><strong>Suelta tu archivo GEDCOM</strong></div>{/if}
   {#if githubDialog}<RepositoryDialog initial={repo} {knownToken} {tokenStoreLabel} {savedAccount} forget={forgetSavedToken}
     {busy} error={githubError} dismiss={() => { githubDialog = false; }} {connect} {save} />{/if}
+  {#if mapDialog}<AncestorMapDialog data={ancestorLocations} loading={mapLoading} error={mapError}
+    select={(id) => void select(id, true, true)} dismiss={() => { mapDialog = false; }} />{/if}
 </div>

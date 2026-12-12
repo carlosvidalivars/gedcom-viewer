@@ -5,6 +5,7 @@ export type PersonLabel = { id: string; name: string; nicknames?: string[]; alte
 export type TreeNode = PersonLabel & {
   key: string;
   sex: string; birth: string; birthPlace: string; death: string; deathPlace: string; occupation: string;
+  childCount: number; sourceCount: number; noteCount: number; milestone?: Event;
   portraits?: string[];
   x: number; y: number; generation: number;
   canUp: boolean; canDown: boolean; upFamilies: string[]; downFamilies: string[]; distance: number;
@@ -18,7 +19,7 @@ export type Union = {
 };
 export type Layout = { nodes: TreeNode[]; unions: Union[]; truncated: boolean };
 export type Stats = { people: number; families: number; root: string; warnings: string[]; warningCount: number };
-export type Event = { kind: string; date: string; place: string; value: string };
+export type Event = { kind: string; date: string; place: string; value: string; lat?: number; lng?: number };
 export type Media = { path: string; title: string };
 export type Evidence = {
   notes: string[];
@@ -31,6 +32,19 @@ export type Details = PersonLabel & Evidence & {
   families: (Evidence & { id: string; role: 'child' | 'adult'; adults: PersonLabel[]; children: PersonLabel[]; events: Event[] })[];
 };
 export type Kinship = (PersonLabel & { relation: string })[];
+export type AncestorEventPlace = { kind: string; date: string; place: string; lat?: number; lng?: number };
+export type AncestorLocation = PersonLabel & {
+  sex: string;
+  generation: number;
+  birth: string;
+  death: string;
+  places: AncestorEventPlace[];
+};
+export type AncestorLocations = {
+  root: PersonLabel;
+  totalAncestors: number;
+  people: AncestorLocation[];
+};
 
 export interface Operations {
   load: { input: { bytes: ArrayBuffer }; output: Stats };
@@ -38,6 +52,7 @@ export interface Operations {
   search: { input: { query: string }; output: PersonLabel[] };
   details: { input: { id: string }; output: Details };
   kinship: { input: { from: string; to: string }; output: Kinship };
+  ancestorLocations: { input: { id: string }; output: AncestorLocations };
 }
 export type Request = { [K in keyof Operations]: { seq: number; type: K } & Operations[K]['input'] }[keyof Operations];
 export type Reply = { seq: number; value: unknown } | { seq: number; error: string };

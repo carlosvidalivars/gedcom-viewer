@@ -19,6 +19,7 @@ async function run(request: Request) {
     case 'layout': return JSON.parse(tree.layout(request.id, request.mode, request.depth, JSON.stringify(request.collapsed), request.showSiblings));
     case 'details': return JSON.parse(tree.details(request.id));
     case 'kinship': return JSON.parse(tree.kinship(request.from, request.to));
+    case 'ancestorLocations': return JSON.parse(tree.ancestor_locations(request.id));
   }
 }
 

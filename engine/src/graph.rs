@@ -28,6 +28,11 @@ struct Node<'a> {
     death: &'a str,
     death_place: &'a str,
     occupation: &'a str,
+    child_count: usize,
+    source_count: usize,
+    note_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    milestone: Option<&'a crate::Event>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     portraits: Vec<&'a str>,
     generation: i32,
@@ -171,6 +176,20 @@ pub(crate) fn layout(
                 death: death.map_or("", |event| event.date.as_str()),
                 death_place: death.map_or("", |event| event.place.as_str()),
                 occupation: occupation.map_or("", |event| event.value.as_str()),
+                child_count: p
+                    .unions
+                    .iter()
+                    .flat_map(|&f| tree.families[f].children.iter())
+                    .collect::<HashSet<_>>()
+                    .len(),
+                source_count: p.evidence.source_ids.len(),
+                note_count: p.evidence.notes.len(),
+                milestone: p.events.iter().find(|event| {
+                    !matches!(event.kind.as_str(), "BIRT" | "DEAT" | "OCCU")
+                        && (!event.place.is_empty()
+                            || !event.date.is_empty()
+                            || !event.value.is_empty())
+                }),
                 portraits: tree.portraits(p),
                 generation: at.generation,
                 x: x[slot] - offset,
@@ -261,4 +280,131 @@ pub(crate) fn kinship(tree: &Tree, from: usize, to: usize) -> String {
         path.reverse();
     }
     serde_json::to_string(&path).unwrap()
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AncestorEventPlace<'a> {
+    kind: &'a str,
+    date: &'a str,
+    place: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lat: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lng: Option<f64>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AncestorLocation<'a> {
+    id: &'a str,
+    name: &'a str,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    nicknames: &'a Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    alternate_names: &'a Vec<String>,
+    sex: &'a str,
+    generation: usize,
+    birth: &'a str,
+    death: &'a str,
+    places: Vec<AncestorEventPlace<'a>>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AncestorLocations<'a> {
+    root: crate::PersonLabel<'a>,
+    total_ancestors: usize,
+    people: Vec<AncestorLocation<'a>>,
+}
+
+pub(crate) fn ancestor_locations(tree: &Tree, root: usize) -> String {
+    let mut visited = vec![false; tree.people.len()];
+    let mut queue = VecDeque::from([(root, 0usize)]);
+    visited[root] = true;
+    let mut total_ancestors = 0usize;
+    let mut people = Vec::new();
+
+    while let Some((idx, generation)) = queue.pop_front() {
+        let person = &tree.people[idx];
+        if generation > 0 {
+            total_ancestors += 1;
+        }
+
+        let mut places: Vec<AncestorEventPlace<'_>> = Vec::new();
+        for event in &person.events {
+            let place = event.place.trim();
+            if !place.is_empty() {
+                places.push(AncestorEventPlace {
+                    kind: &event.kind,
+                    date: &event.date,
+                    place,
+                    lat: event.lat,
+                    lng: event.lng,
+                });
+            }
+        }
+        for &family_idx in &person.unions {
+            let family = &tree.families[family_idx];
+            for event in &family.events {
+                let place = event.place.trim();
+                if place.is_empty() {
+                    continue;
+                }
+                if !places.iter().any(|existing| {
+                    existing.kind == event.kind
+                        && existing.date == event.date
+                        && existing.place == place
+                }) {
+                    places.push(AncestorEventPlace {
+                        kind: &event.kind,
+                        date: &event.date,
+                        place,
+                        lat: event.lat,
+                        lng: event.lng,
+                    });
+                }
+            }
+        }
+
+        if !places.is_empty() {
+            let birth = person
+                .events
+                .iter()
+                .find(|event| event.kind == "BIRT")
+                .map_or("", |event| event.date.as_str());
+            let death = person
+                .events
+                .iter()
+                .find(|event| event.kind == "DEAT")
+                .map_or("", |event| event.date.as_str());
+            people.push(AncestorLocation {
+                id: &person.id,
+                name: &person.name,
+                nicknames: &person.nicknames,
+                alternate_names: &person.alternate_names,
+                sex: &person.sex,
+                generation,
+                birth,
+                death,
+                places,
+            });
+        }
+
+        for &family_idx in &person.parents {
+            for &parent_idx in &tree.families[family_idx].adults {
+                if !visited[parent_idx] {
+                    visited[parent_idx] = true;
+                    queue.push_back((parent_idx, generation + 1));
+                }
+            }
+        }
+    }
+
+    serde_json::to_string(&AncestorLocations {
+        root: tree.label(root),
+        total_ancestors,
+        people,
+    })
+    .unwrap()
 }

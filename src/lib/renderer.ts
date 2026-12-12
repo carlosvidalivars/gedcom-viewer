@@ -1,9 +1,11 @@
 import 'pixi.js/unsafe-eval';
 import { Application, CanvasSource, Container, Graphics, Sprite, Texture } from 'pixi.js';
-import { accent, cardH, cardOutlineBaseWidth, cardOutlineColor, cardW, compactFont, compactLineHeight, compactName,
-  compactNameWidth, drawMarriageCaption, drawMarriageMark, drawPersonCard, generationColors, marriageCaption } from './person-card';
+import { accent, cardH, cardOutlineBaseWidth, cardW, drawMarriageCaption, drawMarriageMark, drawPersonCard, generationColors, marriageCaption } from './person-card';
 import { createPortraitCache } from './portraits';
-import { displayName } from './format';
+import { displayName, life } from './format';
+import { fitName, overviewFont, paintName, type NameLayout } from './name-layout';
+import { compactViewport } from './mobile';
+import { zoomLevel, type ZoomLevel } from './zoom';
 import { buildHybridLayout, drawHybridFan, drawOverviewFan, hitHybridFan } from './hybrid-fan';
 import type { HybridFan } from './hybrid-fan';
 import type { PortraitSource } from './photo-source';
@@ -11,7 +13,7 @@ import { bridgeHalfHeight, routeUnions } from './tree-routing';
 import type { Bounds, Connector, MarriageLabel, Point } from './tree-routing';
 import type { Branches, Direction, Layout, TreeNode } from './types';
 
-const lineColor = 0x6b563b;
+const lineColor = 0x53756b;
 const focusDuration = 700;
 const cssColor = (color: number) => `#${color.toString(16).padStart(6, '0')}`;
 
@@ -119,10 +121,10 @@ function drawSprigs(graphics: Graphics, a: Point, b: Point, view: Bounds, highli
       graphics.moveTo(x(offset, 0), y(offset, 0))
         .quadraticCurveTo(x(offset + 3, w), y(offset + 3, w), x(offset + 15, w), y(offset + 15, w))
         .quadraticCurveTo(x(offset + 11, 0), y(offset + 11, 0), x(offset, 0), y(offset, 0))
-        .closePath().fill({ color: side === 1 ? 0x6e793c : 0x8c8a47, alpha: highlighted ? 0.8 : 0.62 });
+        .closePath().fill({ color: side === 1 ? 0x4a9078 : 0x78a989, alpha: highlighted ? 0.8 : 0.62 });
       graphics.moveTo(x(offset, 0), y(offset, 0))
         .quadraticCurveTo(x(offset + 6, w * 0.5), y(offset + 6, w * 0.5), x(offset + 11, w * 0.8), y(offset + 11, w * 0.8))
-        .stroke({ width: 0.7, color: 0x494e2d, alpha: 0.66 });
+        .stroke({ width: 0.7, color: 0x396859, alpha: 0.66 });
     }
   }
 }
@@ -138,7 +140,7 @@ function linkGraphics(): LinkGraphics {
 }
 
 function drawLinks(segments: Connector[], bounds: Bounds, selected: string,
-  { foliage, edges, active, marks, captions, labels }: LinkGraphics, showCaptions: boolean, showFoliage: boolean) {
+  { foliage, edges, active, marks, captions, labels }: LinkGraphics, showCaptions: boolean, showFoliage: boolean, scale: number) {
   foliage.clear();
   edges.clear();
   active.clear();
@@ -159,8 +161,8 @@ function drawLinks(segments: Connector[], bounds: Bounds, selected: string,
       for (let i = 1; i < path.length; i++) drawVisibleLine(target, path[i - 1], path[i], bounds, true);
     }
   }
-  edges.stroke({ width: 2.6, color: lineColor, alpha: 0.86 });
-  active.stroke({ width: 3.7, color: accent, alpha: 0.95 });
+  edges.stroke({ width: Math.max(2.6, 1 / scale), color: lineColor, alpha: 0.86 });
+  active.stroke({ width: Math.max(3.7, 1.65 / scale), color: accent, alpha: 0.95 });
   const visible = new Set<MarriageLabel>();
   for (const { junction, married, joined, members, bridge, marriageLabel, bounds: segmentBounds } of segments) {
     const highlighted = members.includes(selected);
@@ -198,7 +200,7 @@ function drawOverviewLinks(context: CanvasRenderingContext2D, segments: Connecto
   if (alpha <= 0) return;
   context.globalAlpha = alpha;
   context.strokeStyle = cssColor(lineColor);
-  context.lineWidth = Math.max(0.45, 1.5 * scale);
+  context.lineWidth = scale < 0.02 ? 0.6 : 1;
   for (const dashed of [false, true]) {
     context.save();
     if (dashed) context.setLineDash([Math.max(1.5, 6.5 * scale), Math.max(1, 4.5 * scale)]);
@@ -218,19 +220,35 @@ function drawOverviewLinks(context: CanvasRenderingContext2D, segments: Connecto
     if (any) context.stroke();
     context.restore();
   }
-  for (const { bridge, bounds: segmentBounds } of segments) {
-    if (!bridge || !intersects(bounds, segmentBounds)) continue;
-    context.fillStyle = cssColor(generationColors(bridge.generation).border);
-    const bandHeight = Math.max(1, 2 * bridgeHalfHeight * scale);
-    context.fillRect(x + bridge.left * scale, y + bridge.y * scale - bandHeight / 2,
-      (bridge.right - bridge.left) * scale, bandHeight);
+  for (const { bridge, bounds: segmentBounds, married, joined, junction } of segments) {
+    if (!intersects(bounds, segmentBounds)) continue;
+    if (bridge) {
+      context.fillStyle = cssColor(generationColors(bridge.generation).border);
+      const bandHeight = Math.max(1, 5 * scale);
+      context.fillRect(x + bridge.left * scale, y + bridge.y * scale - bandHeight / 2,
+        (bridge.right - bridge.left) * scale, bandHeight);
+    }
+    if (married && scale >= 0.22) {
+      const cx = x + junction.x * scale;
+      const cy = y + (junction.y + (joined ? 10 : 0)) * scale;
+      context.fillStyle = '#fffdf9';
+      context.strokeStyle = '#996924';
+      context.beginPath();
+      context.roundRect(cx - 16 * scale, cy - 9 * scale, 32 * scale, 18 * scale, 8 * scale);
+      context.fill();
+      for (const offset of [-3.6, 3.6]) {
+        context.beginPath();
+        context.arc(cx + offset * scale, cy, 5.4 * scale, 0, 2 * Math.PI);
+        context.stroke();
+      }
+    }
   }
 }
 
 export async function createRenderer(host: HTMLElement, actions: {
   select: (node: TreeNode) => void;
   branch: (key: string, direction: Direction) => void;
-  zoom: (value: number) => void;
+  zoom: (value: number, level: ZoomLevel) => void;
 }) {
   const application = new Application();
   const resolution = Math.min(window.devicePixelRatio, 2);
@@ -253,7 +271,16 @@ export async function createRenderer(host: HTMLElement, actions: {
   const overviewSource = new CanvasSource({ width: 1, height: 1, resolution, transparent: true });
   const overviewTexture = new Texture({ source: overviewSource, dynamic: true });
   const overview = new Sprite(overviewTexture);
-  const overviewNames = new Map<string, ReturnType<typeof compactName>>();
+  const nameLayouts = new WeakMap<TreeNode, NameLayout>();
+  const preview = document.createElement('div');
+  preview.className = 'tree-preview';
+  preview.hidden = true;
+  const previewName = document.createElement('strong');
+  const previewLife = document.createElement('small');
+  preview.append(previewName, previewLife);
+  host.appendChild(preview);
+  let previewNode: TreeNode | undefined;
+  let hoverPoint: Point | undefined;
   const fanLayer = new Container();
   const cards = new Container();
   const world = new Container();
@@ -339,7 +366,7 @@ export async function createRenderer(host: HTMLElement, actions: {
       const { offset, connectors, alpha } = layer;
       view.container.position.set(offset.x, offset.y);
       view.container.alpha = alpha * opacity;
-      drawLinks(connectors, shift(bounds, -offset.x, -offset.y), selected, view, showCaptions, showFoliage);
+      drawLinks(connectors, shift(bounds, -offset.x, -offset.y), selected, view, showCaptions, showFoliage, camera.scale);
     }
   }
 
@@ -359,31 +386,29 @@ export async function createRenderer(host: HTMLElement, actions: {
     else transition = undefined;
     world.position.set(camera.x, camera.y);
     world.scale.set(camera.scale);
-    actions.zoom(camera.scale >= 0.1 ? Math.round(camera.scale * 100) : Number((camera.scale * 100).toPrecision(2)));
+    const level = zoomLevel(camera.scale);
+    actions.zoom(camera.scale >= 0.1 ? Math.round(camera.scale * 100) : Number((camera.scale * 100).toPrecision(2)), level);
     const bounds = viewport(20);
-    const batched = camera.scale < 0.14;
+    const batched = level === 'names';
     overview.visible = batched;
     world.visible = !batched;
-    const detailed = camera.scale >= 0.63;
-    const showCaptions = camera.scale >= 0.30;
-    const showFoliage = camera.scale >= 0.22;
-    const lifespan = camera.scale >= 0.3 && !detailed;
     const branchControls = camera.scale >= 0.63;
-    const showPortraits = camera.scale >= 0.25;
+    const showCaptions = camera.scale >= 0.56;
+    const showFoliage = camera.scale >= 0.82;
+    const showPortraits = camera.scale >= 0.58;
     const outline = cardOutlineWidth(camera.scale);
     const visible = new Set<string>();
     const visiblePortraits = new Set<string>();
-    if (batched) drawOverview(bounds, changing);
+    if (level === 'names') drawOverview(bounds, changing);
     else {
       drawFadingLinks(bounds, changing, showCaptions, showFoliage);
       connections.alpha = changing?.enterAlpha ?? 1;
-      if (connections.alpha > 0) drawLinks(segments, bounds, selected, links, showCaptions, showFoliage);
+      if (connections.alpha > 0) drawLinks(segments, bounds, selected, links, showCaptions, showFoliage, camera.scale);
       if (fan) {
-        const fanDetails = camera.scale >= 0.32;
-        const fanStyle = `${selected}|${focusKey}|${fanDetails}|${outline}`;
+        const fanStyle = `${selected}|${focusKey}|${level}|${outline}`;
         if (fanView?.style !== fanStyle) {
           fanView?.container.destroy({ children: true });
-          const container = drawHybridFan(fan, selected, focusKey, fanDetails, outline);
+          const container = drawHybridFan(fan, selected, focusKey, level, outline);
           fanLayer.addChild(container);
           fanView = { container, style: fanStyle };
         }
@@ -402,13 +427,13 @@ export async function createRenderer(host: HTMLElement, actions: {
         const root = node.key === focusKey;
         const collapsedFlags = collapsed[node.key] ?? {};
         const portrait = showPortraits && node.portraits ? portraits.pick(node.portraits, visiblePortraits) : undefined;
-        const style = [active, root, detailed, lifespan, branchControls, outline, portrait?.uid,
+        const style = [active, root, level, branchControls, outline, portrait?.uid,
           Object.keys(collapsedFlags).join(',')].join('|');
         let current = views.get(node.key);
         if (current?.style !== style) {
           current?.container.destroy({ children: true });
           const container = drawPersonCard(node, {
-            active, root, detailed, lifespan, branchControls, portrait, collapsed: collapsedFlags, outlineWidth: outline,
+            active, root, level, branchControls, portrait, collapsed: collapsedFlags, outlineWidth: outline,
           });
           cards.addChild(container);
           current = { container, style };
@@ -426,12 +451,36 @@ export async function createRenderer(host: HTMLElement, actions: {
     }
     portraits.update(visiblePortraits);
     application.render();
+    updatePreview();
+  }
+
+  // This label stays in screen coordinates even when a whole branch fits under the pointer.
+  function updatePreview() {
+    const node = hoverPoint && camera.scale < 0.82 ? hit(hoverPoint)?.node : undefined;
+    const anchor = node && (fan?.byKey.get(node.key)?.centroid ?? node);
+    if (!node || !anchor || !inside(viewport(), anchor.x, anchor.y)) {
+      preview.hidden = true;
+      return;
+    }
+    if (previewNode !== node) {
+      previewName.textContent = displayName(node);
+      previewLife.textContent = [life(node.birth, node.death), node.birthPlace].filter(Boolean).join(' · ');
+      previewNode = node;
+    }
+    preview.hidden = false;
+    const cx = camera.x + anchor.x * camera.scale;
+    const cy = camera.y + anchor.y * camera.scale;
+    const gap = cardH * camera.scale / 2 + 8;
+    const left = clamp(cx - preview.offsetWidth / 2, 6, width - preview.offsetWidth - 6);
+    const above = cy - gap - preview.offsetHeight;
+    const top = above >= 6 ? above : Math.min(cy + gap, height - preview.offsetHeight - 6);
+    preview.style.transform = `translate(${Math.round(left)}px, ${Math.round(top)}px)`;
   }
 
   function drawOverview(bounds: Bounds, changing: FocusFrame | undefined) {
     // Retain a fitted overview while changing the camera. A complete snapshot
-    // can be transformed without rerasterizing thousands of subpixel labels.
-    if (!changing && overviewFrame?.coversTree && overviewFrame.selected === selected &&
+    // can be transformed without rerasterizing thousands of small markers.
+    if (camera.scale < 0.14 && !changing && overviewFrame?.coversTree && overviewFrame.selected === selected &&
         overviewFrame.width === width && overviewFrame.height === height) {
       const previous = overviewFrame.camera;
       const factor = camera.scale / previous.scale;
@@ -450,8 +499,8 @@ export async function createRenderer(host: HTMLElement, actions: {
     const { x, y, scale } = camera;
     context.setTransform(resolution, 0, 0, resolution, 0, 0);
     context.clearRect(0, 0, width, height);
-    const cardWidth = Math.max(0.8, cardW * scale);
-    const cardHeight = Math.max(0.8, cardH * scale);
+    const cardWidth = cardW * scale;
+    const cardHeight = cardH * scale;
     if (changing) {
       for (const { offset, connectors, alpha } of changing.scene.links) {
         drawOverviewLinks(context, connectors, shift(bounds, -offset.x, -offset.y),
@@ -459,59 +508,31 @@ export async function createRenderer(host: HTMLElement, actions: {
       }
     }
     drawOverviewLinks(context, segments, bounds, x, y, scale, changing?.enterAlpha ?? 1);
-    if (fan) drawOverviewFan(context, fan, selected, x, y, scale);
+    context.font = overviewFont;
+    if (fan) drawOverviewFan(context, fan, selected, x, y, scale, nameLayouts);
 
-    let generation: number | undefined;
-    context.lineWidth = 0.85;
     visitFrame(bounds, changing, (node, point, alpha) => {
-      if (generation !== node.generation) {
-        generation = node.generation;
-        context.fillStyle = cssColor(generationColors(generation).fill);
-        context.strokeStyle = cssColor(cardOutlineColor(generation));
-      }
-      const left = x + point.x * scale - cardWidth / 2;
-      const top = y + point.y * scale - cardHeight / 2;
-      context.globalAlpha = node.uncertain ? alpha * 0.45 : alpha;
-      context.fillRect(left, top, cardWidth, cardHeight);
-      context.strokeRect(left, top, cardWidth, cardHeight);
-    });
-    if (selectedNode && !fan?.byKey.has(selectedNode.key)) {
-      const pose = changing ? nodePose(selectedNode, changing) : { ...selectedNode, alpha: 1 };
-      if (inside(bounds, pose.x, pose.y)) {
-        context.globalAlpha = pose.alpha;
-        context.strokeStyle = cssColor(accent);
-        const left = x + pose.x * scale - cardWidth / 2;
-        const top = y + pose.y * scale - cardHeight / 2;
-        context.strokeRect(left, top, cardWidth, cardHeight);
-      }
-    }
-
-    context.setTransform(resolution * scale, 0, 0, resolution * scale, resolution * x, resolution * y);
-    context.fillStyle = '#30271e';
-    context.font = compactFont;
-    context.textAlign = 'center';
-    context.textBaseline = 'middle';
-    visitFrame(bounds, changing, (node, point, alpha) => {
+      const palette = generationColors(node.generation);
+      const cx = x + point.x * scale;
+      const cy = y + point.y * scale;
+      const active = node.key === selected;
       context.globalAlpha = alpha;
-      const name = displayName(node);
-      let layout = overviewNames.get(name);
+      context.fillStyle = active ? '#164d45' : cssColor(palette.fill);
+      context.strokeStyle = active ? '#103d38' : cssColor(palette.border);
+      context.lineWidth = Math.min(active ? 1.6 : 0.9, cardWidth / 10);
+      if (node.uncertain) context.setLineDash([3, 2]);
+      context.beginPath();
+      context.roundRect(cx - cardWidth / 2, cy - cardHeight / 2, cardWidth, cardHeight, 14 * scale);
+      context.fill();
+      context.stroke();
+      if (node.uncertain) context.setLineDash([]);
+
+      let layout = nameLayouts.get(node);
       if (!layout) {
-        layout = compactName(name);
-        overviewNames.set(name, layout);
+        layout = fitName(node.name, cardW - 18, cardH - 16, 40, value => context.measureText(value).width);
+        nameLayouts.set(node, layout);
       }
-      const { lines } = layout;
-      const alternate = node.alternateNames?.join(' · ');
-      const top = point.y - (lines.length - 1) * compactLineHeight / 2 - (alternate ? 9 : 0);
-      for (const [index, line] of lines.entries()) {
-        context.fillText(line, point.x, top + index * compactLineHeight, compactNameWidth);
-      }
-      if (alternate) {
-        context.font = '500 14px "Manrope Variable", system-ui, sans-serif';
-        context.fillStyle = '#5e5a52';
-        context.fillText(alternate, point.x, top + (lines.length - 1) * compactLineHeight + 21, compactNameWidth);
-        context.font = compactFont;
-        context.fillStyle = '#30271e';
-      }
+      paintName(context, layout, cx, cy, scale, active ? '#ffffff' : '#173832');
     });
     context.globalAlpha = 1;
     overviewSource.update();
@@ -530,29 +551,40 @@ export async function createRenderer(host: HTMLElement, actions: {
     else { motion = undefined; camera = to; }
     schedule();
   }
-  function fit(duration = 250) {
+  function fittedCamera() {
     const box = treeBounds;
     if (!box) return;
-    const mobile = matchMedia('(max-width: 680px)').matches;
+    const mobile = matchMedia(compactViewport).matches;
     const padX = mobile ? 28 : 52;
-    const top = mobile ? 16 : width <= 660 ? 119 : 68;
-    const bottom = mobile ? 64 : 60;
+    const top = mobile ? 16 : 24;
+    const bottom = mobile ? 76 : 60;
     const scale = clamp(Math.min((width - padX) / (box.right - box.left),
       (height - top - bottom) / (box.bottom - box.top)), 0.00003, 1.15);
-    setCamera({ scale, x: width / 2 - scale * (box.left + box.right) / 2,
-      y: (height + top - bottom) / 2 - scale * (box.top + box.bottom) / 2 }, duration);
+    return { scale, x: width / 2 - scale * (box.left + box.right) / 2,
+      y: (height + top - bottom) / 2 - scale * (box.top + box.bottom) / 2 };
+  }
+  function fit(duration = 250) {
+    const target = fittedCamera();
+    if (target) setCamera(target, duration);
   }
   function zoom(factor: number, x = width / 2, y = height / 2) {
-    const scale = clamp(camera.scale * factor, 0.00003, 2.8);
+    // Stop before labels become tiny, while always allowing the full tree to fit.
+    const minimum = Math.min(0.26, fittedCamera()?.scale ?? 0.26);
+    const scale = clamp(camera.scale * factor, Math.min(camera.scale, minimum), 2.8);
     const ratio = scale / camera.scale;
     setCamera({ scale, x: x - (x - camera.x) * ratio, y: y - (y - camera.y) * ratio }, 0);
   }
 
-  function center(key: string, at?: number) {
+  function preset(level: ZoomLevel) {
+    const scales = { names: 0.38, years: 0.62, details: 1,
+      story: clamp((width - 32) / cardW, 1.25, 1.65) };
+    center(selectedNode?.key ?? focusKey, undefined, scales[level]);
+  }
+
+  function center(key: string, at?: number, scale = Math.max(0.72, camera.scale)) {
     const node = nodes.find(n => n.key === key);
     const target = node ? { x: node.x, y: node.y } : fan?.byKey.get(key)?.centroid;
     if (!target) return;
-    const scale = Math.max(0.72, camera.scale);
     setCamera({ scale, x: width / 2 - target.x * scale, y: height / 2 - target.y * scale },
       at === undefined ? 250 : focusDuration, at === undefined ? easeOut : easeInOut, at);
   }
@@ -595,8 +627,11 @@ export async function createRenderer(host: HTMLElement, actions: {
   }, { ...options, passive: false });
   canvas.addEventListener('pointerdown', event => {
     if (event.button !== 0) return;
+    hoverPoint = undefined;
+    preview.hidden = true;
     canvas.setPointerCapture(event.pointerId);
     if (!pointers.size) drag = 0;
+    else drag = Math.max(drag, 12);
     pointers.set(event.pointerId, point(event));
     motion = undefined;
     canvas.style.cursor = 'grabbing';
@@ -604,7 +639,14 @@ export async function createRenderer(host: HTMLElement, actions: {
   canvas.addEventListener('pointermove', event => {
     const next = point(event);
     const before = pointers.get(event.pointerId);
-    if (!before) { if (!pointers.size) canvas.style.cursor = hit(next) ? 'pointer' : 'grab'; return; }
+    if (!before) {
+      if (!pointers.size) {
+        canvas.style.cursor = hit(next) ? 'pointer' : 'grab';
+        hoverPoint = event.pointerType === 'mouse' ? next : undefined;
+        updatePreview();
+      }
+      return;
+    }
     drag += Math.abs(next.x - before.x) + Math.abs(next.y - before.y);
     const other = [...pointers.entries()].find(([id]) => id !== event.pointerId)?.[1];
     if (other) {
@@ -613,18 +655,22 @@ export async function createRenderer(host: HTMLElement, actions: {
       if (previousDistance > 1) zoom(nextDistance / previousDistance, (before.x + other.x) / 2, (before.y + other.y) / 2);
       camera.x += (next.x - before.x) / 2;
       camera.y += (next.y - before.y) / 2;
-      drag = Math.max(drag, 6);
-    } else if (drag >= 5) {
+      drag = Math.max(drag, 12);
+    } else if (drag >= (event.pointerType === 'touch' ? 10 : 5)) {
       camera.x += next.x - before.x;
       camera.y += next.y - before.y;
     }
     pointers.set(event.pointerId, next);
     schedule();
   }, options);
+  canvas.addEventListener('pointerleave', () => {
+    hoverPoint = undefined;
+    updatePreview();
+  }, options);
   canvas.addEventListener('pointerup', event => {
     if (!pointers.delete(event.pointerId)) return;
     canvas.style.cursor = pointers.size ? 'grabbing' : 'grab';
-    const found = !pointers.size && drag < 5 ? hit(point(event)) : undefined;
+    const found = !pointers.size && drag < (event.pointerType === 'touch' ? 10 : 5) ? hit(point(event)) : undefined;
     if (found?.direction) actions.branch(found.node.key, found.direction);
     else if (found) actions.select(found.node);
   }, options);
@@ -704,6 +750,10 @@ export async function createRenderer(host: HTMLElement, actions: {
   }
 
   const observer = new ResizeObserver(() => {
+    const fitted = fittedCamera();
+    const wasFitted = fitted && !motion && !pointers.size &&
+      Math.abs(camera.scale - fitted.scale) < 0.00001 &&
+      Math.abs(camera.x - fitted.x) < 1 && Math.abs(camera.y - fitted.y) < 1;
     const nextWidth = Math.max(1, host.clientWidth);
     const nextHeight = Math.max(1, host.clientHeight);
     const x = (nextWidth - width) / 2;
@@ -718,6 +768,7 @@ export async function createRenderer(host: HTMLElement, actions: {
     }
     width = nextWidth; height = nextHeight;
     application.renderer.resize(width, height);
+    if (wasFitted) fit(0);
     schedule();
   });
   observer.observe(host);
@@ -756,7 +807,7 @@ export async function createRenderer(host: HTMLElement, actions: {
     segments = routed.connectors;
     for (const { container } of views.values()) container.destroy({ children: true });
     views.clear();
-    overviewNames.clear();
+    hoverPoint = undefined;
     overviewFrame = undefined;
     rows.clear();
     const box = { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity };
@@ -790,7 +841,7 @@ export async function createRenderer(host: HTMLElement, actions: {
   }
 
   return {
-    fit, zoom, center,
+    fit, zoom, center, preset,
     scene: applyScene,
     setHybrid(enabled: boolean) {
       if (hybridMode === enabled) return;
@@ -812,6 +863,7 @@ export async function createRenderer(host: HTMLElement, actions: {
     destroy() {
       observer.disconnect();
       listener.abort();
+      preview.remove();
       cancelAnimationFrame(requested);
       application.destroy({ removeView: true }, { children: true });
       overviewTexture.destroy(true);

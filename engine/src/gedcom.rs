@@ -210,8 +210,52 @@ fn attachment(line: Line<'_>, children: &[Line<'_>], links: &mut Vec<Attachment>
     }
 }
 
+fn coordinate(raw: &str, positive: char, negative: char, max: f64) -> Option<f64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let first = trimmed.chars().next()?;
+    let (sign, rest) = if first.eq_ignore_ascii_case(&positive) {
+        (1.0, trimmed[first.len_utf8()..].trim())
+    } else if first.eq_ignore_ascii_case(&negative) {
+        (-1.0, trimmed[first.len_utf8()..].trim())
+    } else {
+        (1.0, trimmed)
+    };
+    let value: f64 = rest.parse().ok()?;
+    let result = sign * value;
+    (result.is_finite() && result.abs() <= max).then_some(result)
+}
+
+fn place_coords(children: &[Line<'_>]) -> (String, Option<f64>, Option<f64>) {
+    for (line, nested) in sections(children, 2) {
+        if line.tag != "PLAC" {
+            continue;
+        }
+        let mut lat = None;
+        let mut lng = None;
+        for (sub, map_children) in sections(nested, 3) {
+            if sub.tag == "MAP" {
+                lat = coordinate(field(map_children, 4, "LATI"), 'N', 'S', 90.0);
+                lng = coordinate(field(map_children, 4, "LONG"), 'E', 'W', 180.0);
+                if lat.is_some() && lng.is_some() {
+                    break;
+                }
+            }
+        }
+        let (lat, lng) = match (lat, lng) {
+            (Some(la), Some(lo)) => (Some(la), Some(lo)),
+            _ => (None, None),
+        };
+        return (line.value.to_owned(), lat, lng);
+    }
+    (String::new(), None, None)
+}
+
 fn event(line: Line<'_>, children: &[Line<'_>]) -> Event {
     let kind = field(children, 2, "TYPE");
+    let (place, lat, lng) = place_coords(children);
     Event {
         kind: if line.tag == "EVEN" && !kind.is_empty() {
             kind
@@ -220,12 +264,14 @@ fn event(line: Line<'_>, children: &[Line<'_>]) -> Event {
         }
         .to_owned(),
         date: field(children, 2, "DATE").to_owned(),
-        place: field(children, 2, "PLAC").to_owned(),
+        place,
         value: if line.value == "Y" {
             String::new()
         } else {
             continued(line.value, children, 2)
         },
+        lat,
+        lng,
     }
 }
 

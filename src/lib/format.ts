@@ -12,10 +12,6 @@ export const eventNames: Record<string, string> = {
   RETI: 'Jubilación', NATU: 'Naturalización', PROB: 'Sucesión', WILL: 'Testamento', ENGA: 'Compromiso',
 };
 
-export function initials(name: string) {
-  return name.trim().split(/\s+/u).slice(0, 2).map(part => Array.from(part)[0]).join('').toUpperCase();
-}
-
 export function life(birth: string, death: string) {
   const year = (date: string) => {
     const match = date.match(/\b\d{3,4}\b/g);
