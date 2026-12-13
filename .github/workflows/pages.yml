@@ -1,0 +1,80 @@
+name: Publicar en GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Configurar Rust (wasm32)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Caché de Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: engine -> target
+
+      - name: Instalar wasm-bindgen-cli (versión fijada en Cargo.lock)
+        shell: bash
+        run: |
+          set -euo pipefail
+          VER=$(awk '/^name = "wasm-bindgen"$/{getline; gsub(/"/, "", $3); print $3; exit}' engine/Cargo.lock)
+          echo "Instalando wasm-bindgen-cli v${VER}"
+          URL="https://github.com/wasm-bindgen/wasm-bindgen/releases/download/${VER}/wasm-bindgen-${VER}-x86_64-unknown-linux-musl.tar.gz"
+          if curl -fsSL "$URL" | tar -xz --strip-components=1 -C "$HOME/.cargo/bin" "wasm-bindgen-${VER}-x86_64-unknown-linux-musl/wasm-bindgen"; then
+            chmod +x "$HOME/.cargo/bin/wasm-bindgen"
+          else
+            cargo install --locked wasm-bindgen-cli --version "$VER"
+          fi
+          wasm-bindgen --version
+
+      - name: Instalar dependencias npm
+        run: npm ci
+
+      - name: Compilar WASM y aplicación web
+        run: npm run build
+
+      - name: Evitar procesado Jekyll
+        run: touch dist/.nojekyll
+
+      - name: Configurar GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Subir artefacto de Pages
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Desplegar en GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

@@ -44,8 +44,10 @@ function style(fontSize: number, fontWeight: '500' | '600' | '700', lineHeight =
 }
 
 const nameStyle = style(23, '700', 22, displayFontFamily);
-const compactNameStyle = style(27, '700', 28, displayFontFamily);
-const yearsStyle = style(20, '600', 24);
+const compactNameStyle = style(31, '700', 33, displayFontFamily);
+const summaryNameStyle = style(24, '700', 26, displayFontFamily);
+const summaryStyle = style(17, '600', 20);
+const eventSummaryStyle = style(20, '600', 24);
 const storyNameStyle = style(18, '700', 18, displayFontFamily);
 const storyLabelStyle = style(10, '700', 12);
 const storyValueStyle = style(11, '600', 13);
@@ -55,18 +57,35 @@ const marriageHeaderHeight = 23;
 const marriageLineHeight = 20;
 const marriageDetailLineHeight = 18;
 const marriageBottomPadding = 9;
-const marriageStyle = style(18, '600', marriageLineHeight, displayFontFamily);
+const marriageStyle = style(17.5, '600', marriageLineHeight, displayFontFamily);
 const marriageDetailStyle = style(13.5, '500', marriageDetailLineHeight);
+const compactMarriageStyle = style(18.5, '600', marriageLineHeight);
+const compactMarriageDetailStyle = style(15, '600', marriageDetailLineHeight);
 const identifierStyle = style(11, '500');
 // Use the browser's text shaping for scripts that need it.
 const atlasText = /^[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}\p{Mark}\p{Number}\p{Punctuation}\p{Symbol}\s]+$/u;
+const crispStyles = new Set<TextStyle>([
+  storyNameStyle,
+  storyLabelStyle,
+  storyValueStyle,
+  summaryStyle,
+  eventSummaryStyle,
+  detailsStyle,
+  denseDetailsStyle,
+  marriageStyle,
+  marriageDetailStyle,
+  compactMarriageStyle,
+  compactMarriageDetailStyle,
+]);
 
 function text(value: string, x: number, y: number, font: TextStyle, color = ink) {
-  // At close range individual glyphs from the shared atlas become visibly soft.
+  // Rasterize small/medium detail text at HiDPI resolution so dates, places,
+  // and marriage captions stay sharp at 25%-100%+ zoom without atlas mipmap blur.
   const story = font === storyNameStyle || font === storyLabelStyle || font === storyValueStyle;
-  const label = !story && atlasText.test(value)
+  const crisp = crispStyles.has(font);
+  const label = !crisp && atlasText.test(value)
     ? new BitmapText({ text: value, style: font })
-    : new Text({ text: value, style: font, resolution: story ? 3 : 1.5 });
+    : new Text({ text: value, style: font, resolution: story ? 3 : 2.5 });
   label.tint = color;
   label.position.set(x, y);
   return label;
@@ -203,7 +222,7 @@ export function drawMarriageMark(graphics: Graphics, x: number, y: number, color
   drawInterlockedRings(graphics, x, cy, 4.1, fillColor, ringPrimary, ringSecondary, 1.35);
 }
 
-export function drawMarriageCaption(label: MarriageLabel, color: number) {
+export function drawMarriageCaption(label: MarriageLabel, color: number, compact: boolean) {
   const { left, right, top, bottom, lines, attached, stemFrom } = label;
   const x = (left + right) / 2;
   const width = right - left;
@@ -240,22 +259,27 @@ export function drawMarriageCaption(label: MarriageLabel, color: number) {
   const ringY = top + 12;
   const ruleGap = 16;
   const ruleLength = Math.min(64, Math.max(0, width / 2 - ruleGap - 18));
-  if (ruleLength >= 10) {
+  if (!compact && ruleLength >= 10) {
     base.moveTo(x - ruleGap - ruleLength, ringY).lineTo(x - ruleGap, ringY)
       .moveTo(x + ruleGap, ringY).lineTo(x + ruleGap + ruleLength, ringY)
       .stroke({ width: 1, color: ringPrimary, alpha: highlighted ? 0.45 : 0.42 });
     base.circle(x - ruleGap, ringY, 1.3).fill({ color: ringPrimary, alpha: 0.55 });
     base.circle(x + ruleGap, ringY, 1.3).fill({ color: ringPrimary, alpha: 0.55 });
   }
-  drawInterlockedRings(base, x, ringY, 5.1, fillColor, ringPrimary, ringSecondary, 1.65);
+  drawInterlockedRings(base, x, ringY, compact ? 5.5 : 5.1, fillColor, ringPrimary, ringSecondary, compact ? 1.85 : 1.65);
 
+  const availableWidth = width - 22;
   const captions = lines.map((line, index) => {
     const isPrimary = index === 0;
     const y = top + marriageHeaderHeight + (isPrimary ? marriageLineHeight / 2 : marriageLineHeight + marriageDetailLineHeight / 2);
-    const font = isPrimary ? marriageStyle : marriageDetailStyle;
+    const font = compact
+      ? (isPrimary ? compactMarriageStyle : compactMarriageDetailStyle)
+      : (isPrimary ? marriageStyle : marriageDetailStyle);
     const textColor = isPrimary ? (highlighted ? 0x612f31 : ink) : muted;
     const caption = text(line, x, y, font, textColor);
     caption.anchor.set(0.5);
+    const fit = Math.min(1, availableWidth / Math.max(1, caption.width));
+    if (fit < 1) caption.scale.set(fit);
     return caption;
   });
   return new Container({ children: [base, ...captions] });
@@ -405,7 +429,7 @@ function drawStory(card: Container, shape: Graphics, node: TreeNode, color: numb
 }
 
 export function drawPersonCard(node: TreeNode, options: {
-  active: boolean; root: boolean; level: CardLevel;
+  active: boolean; root: boolean; level: CardLevel; compactDetails: boolean;
   branchControls: boolean; portrait?: Texture; collapsed: Readonly<Partial<Record<Direction, string[]>>>;
   outlineWidth?: number;
 }) {
@@ -461,6 +485,36 @@ export function drawPersonCard(node: TreeNode, options: {
 
   if (level === 'story') {
     drawStory(card, shape, node, active ? accent : palette.ink, portrait);
+  } else if (options.compactDetails) {
+    // At medium scales, give each event a single line and keep the full name.
+    const events = [
+      { birth: true, date: node.birth, place: node.birthPlace },
+      { birth: false, date: node.death, place: node.deathPlace },
+    ].filter(event => event.date || event.place);
+    const count = events.length + Number(Boolean(node.occupation));
+    const headerHeight = 126 - (count ? 9 + count * 21 : 0);
+    const title = fitName(node.name, portrait ? 180 : 226, headerHeight, 26, value => measure(value, summaryNameStyle));
+    const titleHeight = Math.max(portrait ? 44 : 0, title.lines.length * 26 * title.scale);
+    const top = -(titleHeight + (126 - headerHeight)) / 2;
+    if (portrait) addPortrait(card, portrait, -114, top + (titleHeight - portraitSize) / 2, frameColor);
+    title.lines.forEach((line, i) => {
+      const label = text(line, portrait ? 24 : 0, top + titleHeight / 2 +
+        (i - (title.lines.length - 1) / 2) * 26 * title.scale, summaryNameStyle, active ? accent : ink);
+      label.anchor.set(0.5);
+      label.scale.set(title.scale);
+      card.addChild(label);
+    });
+    let y = top + titleHeight;
+    if (count) drawOrnamentalRule(shape, y + 3, 92, frameColor, palette.ink);
+    y += 9;
+    for (const event of events) {
+      const mark = event.birth ? drawBirthMark : drawDeathMark;
+      mark(shape, -111, y + 10, palette.ink);
+      const value = [cardDate(event.date), marriageLocality(event.place)].filter(Boolean).join(' · ');
+      card.addChild(text(ellipsis(value, 214, summaryStyle), -101, y, summaryStyle, ink));
+      y += 21;
+    }
+    if (node.occupation) card.addChild(text(ellipsis(node.occupation, 218, summaryStyle), -101, y, summaryStyle, muted));
   } else if (level === 'details') {
     if (portrait) addPortrait(card, portrait, -116, -59, frameColor);
     const nameWidth = portrait ? 182 : 230;
@@ -524,25 +578,43 @@ export function drawPersonCard(node: TreeNode, options: {
       card.addChild(badge);
     }
   } else {
-    const years = life(node.birth, node.death);
-    const imageSpace = portrait ? portraitSize + 6 : 0;
-    const available = cardH - 12 - (years ? 28 : 0) - imageSpace;
-    const { lines, scale } = fitName(node.name, 228, available, 28, value => measure(value, compactNameStyle));
-    const lineHeight = 28 * scale;
-    const total = lines.length * lineHeight + (years ? 28 : 0) + imageSpace;
-    const top = -total / 2 + imageSpace;
-    if (portrait) addPortrait(card, portrait, -portraitSize / 2, -total / 2, frameColor);
+    const events = [
+      { birth: true, date: node.birth, locality: marriageLocality(node.birthPlace) },
+      { birth: false, date: node.death, locality: marriageLocality(node.deathPlace) },
+    ].filter(event => event.date || event.locality);
+    const eventStep = 26;
+    const eventHeight = events.length ? events.length * eventStep + 10 : 0;
+    const { lines, scale } = fitName(node.name, 224, cardH - 16 - eventHeight, 33,
+      value => measure(value, compactNameStyle), 2);
+    const lineHeight = 33 * scale;
+    const titleHeight = lines.length * lineHeight;
+    const top = -(titleHeight + eventHeight) / 2;
     for (const [i, line] of lines.entries()) {
-      const name = text(line, 0, top + i * lineHeight, compactNameStyle, active ? 0x612f31 : ink);
-      name.anchor.x = 0.5;
+      const name = text(line, 0, top + (i + 0.5) * lineHeight, compactNameStyle, active ? 0x612f31 : ink);
+      name.anchor.set(0.5);
       name.scale.set(scale);
       card.addChild(name);
     }
-    if (years) {
-      const line = text(ellipsis(years, 226, yearsStyle), 0, top + lines.length * lineHeight + 4, yearsStyle, muted);
-      line.anchor.x = 0.5;
-      card.addChild(line);
+
+    if (events.length) {
+      drawOrnamentalRule(shape, top + titleHeight + 4, 88, frameColor, palette.ink);
     }
+    events.forEach(({ birth, date, locality }, i) => {
+      const y = top + titleHeight + 10 + (i + 0.5) * eventStep;
+      const mark = birth ? drawBirthMark : drawDeathMark;
+      mark(shape, -108, y, active ? accent : palette.ink);
+
+      const maxWidth = 210;
+      const font = eventSummaryStyle;
+      const full = [cardDate(date), locality].filter(Boolean).join(' · ');
+      const short = locality && date ? `${cardDate(life(date, ''))} · ${locality}` : full;
+      const value = measure(full, font) > maxWidth / 0.88 ? short : full;
+      const label = text(ellipsis(value, maxWidth / 0.88, font), -96, y, font, ink);
+      label.anchor.y = 0.5;
+      const fit = Math.min(1, maxWidth / Math.max(1, label.width));
+      if (fit < 1) label.scale.set(fit);
+      card.addChild(label);
+    });
   }
   return card;
 }

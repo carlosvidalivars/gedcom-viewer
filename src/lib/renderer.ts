@@ -5,7 +5,7 @@ import { createPortraitCache } from './portraits';
 import { displayName, life } from './format';
 import { fitName, overviewFont, paintName, type NameLayout } from './name-layout';
 import { compactViewport } from './mobile';
-import { zoomLevel, type ZoomLevel } from './zoom';
+import { eventSummaryScale, zoomLevel, zoomPresets, type ZoomLevel } from './zoom';
 import { buildHybridLayout, drawHybridFan, drawOverviewFan, hitHybridFan } from './hybrid-fan';
 import type { HybridFan } from './hybrid-fan';
 import type { PortraitSource } from './photo-source';
@@ -29,7 +29,7 @@ type FocusTransition = {
 type FocusFrame = { scene: FocusTransition; mix: number; enterAlpha: number; exitAlpha: number };
 type LinkGraphics = {
   container: Container; foliage: Graphics; edges: Graphics; active: Graphics; marks: Graphics; captions: Container;
-  labels: Map<MarriageLabel, { view: Container; color: number }>;
+  labels: Map<MarriageLabel, { view: Container; color: number; compact: boolean }>;
 };
 
 function clamp(value: number, min: number, max: number) { return Math.min(max, Math.max(min, value)); }
@@ -140,7 +140,7 @@ function linkGraphics(): LinkGraphics {
 }
 
 function drawLinks(segments: Connector[], bounds: Bounds, selected: string,
-  { foliage, edges, active, marks, captions, labels }: LinkGraphics, showCaptions: boolean, showFoliage: boolean, scale: number) {
+  { foliage, edges, active, marks, captions, labels }: LinkGraphics, showFoliage: boolean, scale: number) {
   foliage.clear();
   edges.clear();
   active.clear();
@@ -164,17 +164,18 @@ function drawLinks(segments: Connector[], bounds: Bounds, selected: string,
   edges.stroke({ width: Math.max(2.6, 1 / scale), color: lineColor, alpha: 0.86 });
   active.stroke({ width: Math.max(3.7, 1.65 / scale), color: accent, alpha: 0.95 });
   const visible = new Set<MarriageLabel>();
+  const compact = scale < 0.50;
   for (const { junction, married, joined, members, bridge, marriageLabel, bounds: segmentBounds } of segments) {
     const highlighted = members.includes(selected);
     const color = highlighted ? accent : lineColor;
-    if (showCaptions && marriageLabel && intersects(bounds, marriageLabel)) {
+    if (marriageLabel && intersects(bounds, marriageLabel)) {
       visible.add(marriageLabel);
       const current = labels.get(marriageLabel);
-      if (current?.color !== color) {
+      if (current?.color !== color || current.compact !== compact) {
         current?.view.destroy({ children: true });
-        const view = drawMarriageCaption(marriageLabel, color);
+        const view = drawMarriageCaption(marriageLabel, color, compact);
         captions.addChild(view);
-        labels.set(marriageLabel, { view, color });
+        labels.set(marriageLabel, { view, color, compact });
       }
     }
     if (bridge && intersects(bounds, segmentBounds)) {
@@ -184,7 +185,7 @@ function drawLinks(segments: Connector[], bounds: Bounds, selected: string,
     }
     if (!inside(bounds, junction.x, junction.y, 18)) continue;
     if (married) {
-      if (showCaptions && marriageLabel) continue;
+      if (marriageLabel) continue;
       drawMarriageMark(marks, junction.x, junction.y, color, joined);
     } else marks.circle(junction.x, junction.y, 2.5).fill(color);
   }
@@ -256,8 +257,10 @@ export async function createRenderer(host: HTMLElement, actions: {
     application.init({ preference: ['webgl', 'canvas'], backgroundAlpha: 0, antialias: true,
       autoStart: false, resolution, autoDensity: true }),
     document.fonts.load('700 18px "Manrope Variable"'),
+    document.fonts.load('600 18px "Manrope Variable"'),
     document.fonts.load('500 15px "Manrope Variable"'),
     document.fonts.load('700 25px "Newsreader Variable"'),
+    document.fonts.load('600 18px "Newsreader Variable"'),
   ]);
   const canvas = application.canvas;
   canvas.setAttribute('aria-label', 'Árbol genealógico interactivo');
@@ -352,7 +355,7 @@ export async function createRenderer(host: HTMLElement, actions: {
     }
   }
 
-  function drawFadingLinks(bounds: Bounds, frame: FocusFrame | undefined, showCaptions: boolean, showFoliage: boolean) {
+  function drawFadingLinks(bounds: Bounds, frame: FocusFrame | undefined, showFoliage: boolean) {
     const opacity = frame?.exitAlpha ?? 0;
     const layers = frame && opacity > 0 ? frame.scene.links : [];
     while (linkLayers.length > layers.length) linkLayers.pop()?.container.destroy({ children: true });
@@ -366,7 +369,7 @@ export async function createRenderer(host: HTMLElement, actions: {
       const { offset, connectors, alpha } = layer;
       view.container.position.set(offset.x, offset.y);
       view.container.alpha = alpha * opacity;
-      drawLinks(connectors, shift(bounds, -offset.x, -offset.y), selected, view, showCaptions, showFoliage, camera.scale);
+      drawLinks(connectors, shift(bounds, -offset.x, -offset.y), selected, view, showFoliage, camera.scale);
     }
   }
 
@@ -393,17 +396,17 @@ export async function createRenderer(host: HTMLElement, actions: {
     overview.visible = batched;
     world.visible = !batched;
     const branchControls = camera.scale >= 0.63;
-    const showCaptions = camera.scale >= 0.56;
     const showFoliage = camera.scale >= 0.82;
-    const showPortraits = camera.scale >= 0.58;
+    const showPortraits = level === 'details' || level === 'story';
+    const compactDetails = level === 'details' && camera.scale < 0.8;
     const outline = cardOutlineWidth(camera.scale);
     const visible = new Set<string>();
     const visiblePortraits = new Set<string>();
     if (level === 'names') drawOverview(bounds, changing);
     else {
-      drawFadingLinks(bounds, changing, showCaptions, showFoliage);
+      drawFadingLinks(bounds, changing, showFoliage);
       connections.alpha = changing?.enterAlpha ?? 1;
-      if (connections.alpha > 0) drawLinks(segments, bounds, selected, links, showCaptions, showFoliage, camera.scale);
+      if (connections.alpha > 0) drawLinks(segments, bounds, selected, links, showFoliage, camera.scale);
       if (fan) {
         const fanStyle = `${selected}|${focusKey}|${level}|${outline}`;
         if (fanView?.style !== fanStyle) {
@@ -427,13 +430,13 @@ export async function createRenderer(host: HTMLElement, actions: {
         const root = node.key === focusKey;
         const collapsedFlags = collapsed[node.key] ?? {};
         const portrait = showPortraits && node.portraits ? portraits.pick(node.portraits, visiblePortraits) : undefined;
-        const style = [active, root, level, branchControls, outline, portrait?.uid,
+        const style = [active, root, level, compactDetails, branchControls, outline, portrait?.uid,
           Object.keys(collapsedFlags).join(',')].join('|');
         let current = views.get(node.key);
         if (current?.style !== style) {
           current?.container.destroy({ children: true });
           const container = drawPersonCard(node, {
-            active, root, level, branchControls, portrait, collapsed: collapsedFlags, outlineWidth: outline,
+            active, root, level, compactDetails, branchControls, portrait, collapsed: collapsedFlags, outlineWidth: outline,
           });
           cards.addChild(container);
           current = { container, style };
@@ -456,7 +459,8 @@ export async function createRenderer(host: HTMLElement, actions: {
 
   // This label stays in screen coordinates even when a whole branch fits under the pointer.
   function updatePreview() {
-    const node = hoverPoint && camera.scale < 0.82 ? hit(hoverPoint)?.node : undefined;
+    const level = zoomLevel(camera.scale);
+    const node = hoverPoint && (level === 'names' || level === 'years') ? hit(hoverPoint)?.node : undefined;
     const anchor = node && (fan?.byKey.get(node.key)?.centroid ?? node);
     if (!node || !anchor || !inside(viewport(), anchor.x, anchor.y)) {
       preview.hidden = true;
@@ -569,16 +573,15 @@ export async function createRenderer(host: HTMLElement, actions: {
   }
   function zoom(factor: number, x = width / 2, y = height / 2) {
     // Stop before labels become tiny, while always allowing the full tree to fit.
-    const minimum = Math.min(0.26, fittedCamera()?.scale ?? 0.26);
+    const minimum = Math.min(eventSummaryScale, fittedCamera()?.scale ?? eventSummaryScale);
     const scale = clamp(camera.scale * factor, Math.min(camera.scale, minimum), 2.8);
     const ratio = scale / camera.scale;
     setCamera({ scale, x: x - (x - camera.x) * ratio, y: y - (y - camera.y) * ratio }, 0);
   }
 
   function preset(level: ZoomLevel) {
-    const scales = { names: 0.38, years: 0.62, details: 1,
-      story: clamp((width - 32) / cardW, 1.25, 1.65) };
-    center(selectedNode?.key ?? focusKey, undefined, scales[level]);
+    const scale = level === 'story' ? clamp((width - 32) / cardW, 1, zoomPresets.story) : zoomPresets[level];
+    center(selectedNode?.key ?? focusKey, undefined, scale);
   }
 
   function center(key: string, at?: number, scale = Math.max(0.72, camera.scale)) {

@@ -1,0 +1,20 @@
+{
+  "latestVersion": "0.1.1",
+  "latestVersionCode": 1001,
+  "releases": [
+    {
+      "version": "0.1.1",
+      "versionCode": 1001,
+      "builtAt": "2026-12-13T10:25:10.324Z",
+      "commit": "b791b5d",
+      "branch": "feat/astra-6-3-design",
+      "dirty": true,
+      "apkName": "Linaje-v0.1.1-arm64.apk",
+      "apkBytes": 11872513,
+      "zipName": "Linaje-v0.1.1-arm64.zip",
+      "zipBytes": 4481959,
+      "certSha256": "d54e18092d883ead7ae60749503bf2f6b91bc5791179483050289671ecfadb43",
+      "note": "Textos nítidos al ~50 % de zoom y sistema de versionado APK"
+    }
+  ]
+}

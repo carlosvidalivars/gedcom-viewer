@@ -1,6 +1,6 @@
 {
   "name": "linaje-gedcom-viewer",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
   "engines": {
@@ -12,7 +12,10 @@
     "build": "npm run wasm && vite build",
     "check": "npm run wasm && svelte-check --tsconfig ./tsconfig.json",
     "test": "cargo test --manifest-path engine/Cargo.toml",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "android:apk": "node scripts/build-android-apk.mjs",
+    "android:clean": "node scripts/build-android-apk.mjs --clean-only",
+    "android:versions": "node scripts/build-android-apk.mjs --list"
   },
   "dependencies": {
     "@fontsource-variable/manrope": "^5.2.8",

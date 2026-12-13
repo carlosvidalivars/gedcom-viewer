@@ -34,7 +34,7 @@ export type HybridFan = {
 };
 
 const labelFontScale: Record<CardLevel, number> = {
-  years: 1.15,
+  years: 1.35,
   details: 1,
   story: 0.92,
 };
@@ -274,7 +274,7 @@ export function drawHybridFan(
 
     const name = labelLevel === 'years' ? w.node.name : displayName(w.node);
     const years = life(w.node.birth, w.node.death);
-    const birthplace = labelLevel === 'story' ? marriageLocality(w.node.birthPlace) : '';
+    const birthplace = labelLevel !== 'years' ? marriageLocality(w.node.birthPlace) : '';
 
     if (tangential) {
       const innerChord = (w.rInner + radialLen * 0.28) * dAngle;

@@ -20,9 +20,11 @@ npm run check
 npm test
 npm run build
 npm run tauri -- build --bundles app   # paquete .app en macOS
+npm run android:apk -- --note "cambio" # compila, versiona, firma y limpia APKs antiguas
+npm run android:versions               # historial de versiones Android
 ```
 
-Sirve `dist/` desde un servidor estático que entregue `.wasm` con el tipo `application/wasm`. Para Windows y Linux usa `npm run tauri -- build` en el sistema de destino. Para móvil, instala el SDK correspondiente, ejecuta `npm run tauri -- android init` o `npm run tauri -- ios init` una vez y usa después `android dev`, `android build`, `ios dev` o `ios build`. El entorno de este proyecto permitió compilar macOS ARM64. Windows, Linux, Android e iOS quedan pendientes de validación en sus propios entornos. [Requisitos por plataforma de Tauri](https://v2.tauri.app/start/prerequisites/)
+Sirve `dist/` desde un servidor estático que entregue `.wasm` con el tipo `application/wasm`. El workflow [`.github/workflows/pages.yml`](.github/workflows/pages.yml) compila y publica automáticamente la versión web en GitHub Pages (`https://carlosvidalivars.github.io/gedcom-viewer/`) en cada `push` a `main`. Para Windows y Linux usa `npm run tauri -- build` en el sistema de destino. Para móvil, instala el SDK correspondiente, ejecuta `npm run tauri -- android init` o `npm run tauri -- ios init` una vez y usa después `android dev`, `android build`, `ios dev` o `ios build`. El entorno de este proyecto permitió compilar macOS ARM64. Windows, Linux, Android e iOS quedan pendientes de validación en sus propios entornos. [Requisitos por plataforma de Tauri](https://v2.tauri.app/start/prerequisites/)
 
 ## Datos de GitHub
 
