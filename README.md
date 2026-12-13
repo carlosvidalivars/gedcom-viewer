@@ -28,19 +28,19 @@ Sirve `dist/` desde un servidor estático que entregue `.wasm` con el tipo `appl
 
 ## Datos de GitHub
 
-[gedcom-tree-manager](https://github.com/carlosvidalivars/gedcom-tree-manager) contiene la especificación inicial. Su rama `main` no contiene un GEDCOM ni archivos multimedia. El árbol y los adjuntos residen en [vidal-ivars-tree](https://github.com/carlosvidalivars/vidal-ivars-tree). Estos son los valores iniciales del visor.
+Linaje puede sincronizar un archivo GEDCOM y sus adjuntos directamente desde cualquier repositorio de GitHub (público o privado). Ejemplo de configuración en el diálogo **GitHub**:
 
-| Ajuste | Valor |
+| Ajuste | Ejemplo |
 | --- | --- |
-| Propietario | `carlosvidalivars` |
-| Repositorio | `vidal-ivars-tree` |
+| Propietario | `usuario` |
+| Repositorio | `mi-arbol` |
 | Rama | `main` |
-| Ruta del GEDCOM | `vidal-ivars-tree.ged` |
-| Ruta base de adjuntos | Vacía. Se usa la carpeta del GEDCOM, en este caso la raíz. |
-| Autenticación | PAT de GitHub |
+| Ruta del GEDCOM | `familia.ged` |
+| Ruta base de adjuntos | Vacía. Se usa la carpeta del GEDCOM, por defecto la raíz. |
+| Autenticación | PAT de GitHub (o acceso anónimo en repositorios públicos) |
 | Sincronización | Manual. La copia local se activa por separado. |
 
-El GEDCOM publicado usa 5.5.1 y UTF-8. Combina identificadores numéricos y descriptivos, entre ellos `@I…@`, `@I_…@`, `@F…@`, `@F_…@`, `@S_…@` y `@M_…@`. Las fotografías están en `retratos/`. Los objetos multimedia enlazan archivos JPG y PDF mediante `FILE` con rutas relativas. Si una fuente no tiene adjuntos resolubles, el visor también reconoce las rutas relativas de sus notas «Documento local» y «Documentos locales». Entre las carpetas documentales figuran `certificados-nacimiento/`, `certificados-matrimonio/`, `certificados-defuncion/`, `boletines/`, `sumarios/`, `prensa/`, `padrones/`, `quintas/`, `tumbas/` y `recuerdos-familiares/`. Solo se muestran los adjuntos referenciados en el GEDCOM.
+El visor admite GEDCOM 5.5.1 en UTF-8 y UTF-16. Las fotografías y documentos (JPG, PNG, WebP, GIF, AVIF y PDF) se enlazan mediante `FILE` con rutas relativas. Si una fuente no tiene adjuntos resolubles, el visor también reconoce las rutas relativas indicadas en sus notas «Documento local» y «Documentos locales». Solo se muestran los adjuntos referenciados en el GEDCOM.
 
 Abre **GitHub**, introduce un PAT de permisos granulares con acceso al repositorio y permiso **Contents: Read** y elige **Sincronizar**. Para repositorios públicos puedes usar acceso anónimo. El GEDCOM y los adjuntos se leen desde el mismo commit. Al sincronizar de nuevo se reutiliza la copia de ese commit si sigue disponible. En modo **Al abrir el visor**, el repositorio privado usa el token guardado si está disponible. Marca **Recordar el token al sincronizar** para guardarlo por repositorio. En la versión web se guarda en el almacenamiento local del navegador para ese sitio. En macOS se guarda en el Llavero. En la aplicación Android (Android 6 o posterior), el token se cifra con una clave de Android Keystore. **Olvidar token** borra la credencial guardada. Si no activas el guardado, el token se conserva en memoria durante la sesión. Si activas la copia local, IndexedDB conserva el GEDCOM y su revisión entre sesiones. Pulsa el título de una fuente de la ficha para abrir su PDF o imagen en el visor. Si la fuente tiene varios adjuntos, elige el documento. Solo se carga el archivo que abras. [API de contenidos de GitHub](https://docs.github.com/en/rest/repos/contents#get-repository-content)
 
@@ -62,7 +62,7 @@ Los archivos de bloqueo fijan Svelte 5.59.1, TypeScript 6.0.3, PixiJS 8.23.0, Ta
 ```sh
 cargo build --release --locked --manifest-path engine/Cargo.toml --example profile
 engine/target/release/examples/profile 50000
-engine/target/release/examples/profile ../vidal-ivars-tree/vidal-ivars-tree.ged
+engine/target/release/examples/profile ruta/a/familia.ged
 ```
 
 Las pruebas cubren fechas originales, notas y fuentes enlazadas, importaciones UTF-16, referencias ausentes, uniones múltiples, ramas, ciclos y parentesco. El perfil de Rust informa del tiempo de importación, distribución y búsqueda. Las cifras dependen del árbol y del equipo y excluyen el navegador, la GPU y la red. En una ejecución de referencia en Apple M1 Pro, 50.000 personas sintéticas se importaron en 127 ms y la vista de 12.000 nodos se distribuyó en 14 ms. El proceso de prueba registró un pico de 95 MiB. La copia local del árbol, con 516 personas y 183 familias, se importó en 3,4 ms y la vista se distribuyó en 0,45 ms.

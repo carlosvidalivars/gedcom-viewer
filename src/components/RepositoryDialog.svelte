@@ -81,8 +81,8 @@
       ? 'Introduce el token de esta sesión para actualizar el árbol al abrir el visor.'
       : 'Carga el GEDCOM y sus adjuntos desde una rama del repositorio.'}</p>
     <div class="form-grid">
-      <label>Propietario<input bind:value={draft.owner} required /></label>
-      <label>Repositorio<input bind:value={draft.name} required /></label>
+      <label>Propietario<input bind:value={draft.owner} placeholder="usuario" required /></label>
+      <label>Repositorio<input bind:value={draft.name} placeholder="mi-arbol" required /></label>
       <label>Rama
         {#if branches.length}
           <select bind:value={draft.branch} required>

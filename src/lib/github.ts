@@ -14,8 +14,8 @@ export type Snapshot = { commit: string; bytes: ArrayBuffer; checked: number };
 export type RepositoryContext = { repo: Repo; commit: string; token: string };
 
 export const defaults: Repo = {
-  owner: 'carlosvidalivars', name: 'vidal-ivars-tree', branch: 'main',
-  gedcom: 'vidal-ivars-tree.ged', mediaBase: '', auth: 'token', sync: 'manual', offline: false,
+  owner: '', name: '', branch: 'main',
+  gedcom: '', mediaBase: '', auth: 'token', sync: 'manual', offline: false,
 };
 
 const maxGedcom = 100 * 1024 * 1024;
