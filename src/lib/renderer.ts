@@ -1,4 +1,5 @@
 import 'pixi.js/unsafe-eval';
+import { canPan, panMargin, type Camera, type PanFrame } from './pan-cache';
 import { Application, CanvasSource, Container, Graphics, Sprite, Texture } from 'pixi.js';
 import { accent, cardH, cardOutlineBaseWidth, cardW, drawMarriageCaption, drawMarriageMark, drawPersonCard, generationColors, marriageCaption } from './person-card';
 import { createPortraitCache } from './portraits';
@@ -17,7 +18,6 @@ const lineColor = 0x53756b;
 const focusDuration = 700;
 const cssColor = (color: number) => `#${color.toString(16).padStart(6, '0')}`;
 
-type Camera = Point & { scale: number };
 type Pose = Point & { alpha: number };
 type FadingLinks = { connectors: Connector[]; offset: Point; alpha: number };
 type FocusTransition = {
@@ -71,13 +71,15 @@ function drawVisibleLine(graphics: Graphics, a: Point, b: Point, view: Bounds, d
   const dash = 6.5;
   const gap = 4.5;
   const step = dash + gap;
+  // Anchor the dash pattern to the connector when the clipping window moves.
+  const firstDash = (start: number, clip: number) => start + Math.floor((clip - start) / step) * step;
   if (a.x === b.x && a.x >= view.left && a.x <= view.right) {
     const top = Math.max(view.top, Math.min(a.y, b.y));
     const bottom = Math.min(view.bottom, Math.max(a.y, b.y));
     if (top < bottom) {
       if (!dashed) graphics.moveTo(a.x, top).lineTo(a.x, bottom);
       else {
-        for (let pos = top; pos < bottom; pos += step) {
+        for (let pos = firstDash(Math.min(a.y, b.y), top); pos < bottom; pos += step) {
           graphics.moveTo(a.x, pos).lineTo(a.x, Math.min(pos + dash, bottom));
         }
       }
@@ -88,7 +90,7 @@ function drawVisibleLine(graphics: Graphics, a: Point, b: Point, view: Bounds, d
     if (left < right) {
       if (!dashed) graphics.moveTo(left, a.y).lineTo(right, a.y);
       else {
-        for (let pos = left; pos < right; pos += step) {
+        for (let pos = firstDash(Math.min(a.x, b.x), left); pos < right; pos += step) {
           graphics.moveTo(pos, a.y).lineTo(Math.min(pos + dash, right), a.y);
         }
       }
@@ -255,6 +257,8 @@ export async function createRenderer(host: HTMLElement, actions: {
   const resolution = Math.min(window.devicePixelRatio, 2);
   await Promise.all([
     application.init({ preference: ['webgl', 'canvas'], backgroundAlpha: 0, antialias: true,
+      // Pointer handling and spatial hit testing are implemented on the canvas below.
+      eventFeatures: { move: false, globalMove: false, click: false, wheel: false },
       autoStart: false, resolution, autoDensity: true }),
     document.fonts.load('700 18px "Manrope Variable"'),
     document.fonts.load('600 18px "Manrope Variable"'),
@@ -290,7 +294,12 @@ export async function createRenderer(host: HTMLElement, actions: {
   world.addChild(oldConnections, connections, fanLayer, cards);
   application.stage.addChild(world, overview);
   const views = new Map<string, { container: Container; style: string }>();
-  const portraits = createPortraitCache(schedule);
+  let worldFrame: PanFrame | undefined;
+  function refreshWorld() {
+    worldFrame = undefined;
+    schedule();
+  }
+  const portraits = createPortraitCache(refreshWorld);
   const rows = new Map<number, TreeNode[]>();
   let hybridMode = false;
   let rawLayout: Layout | undefined;
@@ -299,7 +308,7 @@ export async function createRenderer(host: HTMLElement, actions: {
   let segments: Connector[] = [];
   let nodes: TreeNode[] = [];
   let treeBounds: Bounds | undefined;
-  let overviewFrame: { camera: Camera; width: number; height: number; selected: string; coversTree: boolean } | undefined;
+  let overviewFrame: PanFrame & { selected: string; coversTree: boolean } | undefined;
   let selected = '';
   let selectedNode: TreeNode | undefined;
   let focusKey = '';
@@ -308,6 +317,7 @@ export async function createRenderer(host: HTMLElement, actions: {
   let width = 1;
   let height = 1;
   let requested = 0;
+  let reportedScale = 0;
   let motion: { from: Camera; to: Camera; at: number; duration: number; easing: typeof easeInOut } | undefined;
   let transition: FocusTransition | undefined;
 
@@ -390,11 +400,27 @@ export async function createRenderer(host: HTMLElement, actions: {
     world.position.set(camera.x, camera.y);
     world.scale.set(camera.scale);
     const level = zoomLevel(camera.scale);
-    actions.zoom(camera.scale >= 0.1 ? Math.round(camera.scale * 100) : Number((camera.scale * 100).toPrecision(2)), level);
-    const bounds = viewport(20);
+    if (camera.scale !== reportedScale) {
+      reportedScale = camera.scale;
+      const percent = camera.scale * 100;
+      actions.zoom(camera.scale >= 0.1 ? Math.round(percent) : Number(percent.toPrecision(2)), level);
+    }
     const batched = level === 'names';
     overview.visible = batched;
     world.visible = !batched;
+    if (batched || changing || !canPan(worldFrame, camera, width, height)) {
+      const margin = changing ? 0 : panMargin(width, height, batched);
+      const bounds = viewport(margin + 20);
+      if (batched) drawOverview(bounds, changing, margin);
+      if (!batched || views.size) updateWorld(bounds, changing, level);
+      // A transition changes card positions independently of the camera.
+      worldFrame = batched || changing ? undefined : { camera: { ...camera }, width, height, margin };
+    }
+    application.render();
+    updatePreview();
+  }
+
+  function updateWorld(bounds: Bounds, changing: FocusFrame | undefined, level: ZoomLevel) {
     const branchControls = camera.scale >= 0.63;
     const showFoliage = camera.scale >= 0.82;
     const showPortraits = level === 'details' || level === 'story';
@@ -402,12 +428,11 @@ export async function createRenderer(host: HTMLElement, actions: {
     const outline = cardOutlineWidth(camera.scale);
     const visible = new Set<string>();
     const visiblePortraits = new Set<string>();
-    if (level === 'names') drawOverview(bounds, changing);
-    else {
+    if (level !== 'names') {
       drawFadingLinks(bounds, changing, showFoliage);
       connections.alpha = changing?.enterAlpha ?? 1;
       if (connections.alpha > 0) drawLinks(segments, bounds, selected, links, showFoliage, camera.scale);
-      if (fan) {
+      if (fan && intersects(fan.bounds, bounds)) {
         const fanStyle = `${selected}|${focusKey}|${level}|${outline}`;
         if (fanView?.style !== fanStyle) {
           fanView?.container.destroy({ children: true });
@@ -418,13 +443,15 @@ export async function createRenderer(host: HTMLElement, actions: {
         fanLayer.visible = true;
         fanLayer.alpha = changing?.enterAlpha ?? 1;
       } else {
-        if (fanView) {
+        if (!fan && fanView) {
           fanView.container.destroy({ children: true });
           fanView = undefined;
         }
         fanLayer.visible = false;
       }
-      visitFrame(bounds, changing, (node, point, alpha) => {
+      // visit() already accounts for card dimensions and branch controls.
+      const cardBounds = changing ? bounds : viewport(panMargin(width, height, false));
+      visitFrame(cardBounds, changing, (node, point, alpha) => {
         visible.add(node.key);
         const active = node.key === selected;
         const root = node.key === focusKey;
@@ -453,8 +480,6 @@ export async function createRenderer(host: HTMLElement, actions: {
       }
     }
     portraits.update(visiblePortraits);
-    application.render();
-    updatePreview();
   }
 
   // This label stays in screen coordinates even when a whole branch fits under the pointer.
@@ -481,28 +506,32 @@ export async function createRenderer(host: HTMLElement, actions: {
     preview.style.transform = `translate(${Math.round(left)}px, ${Math.round(top)}px)`;
   }
 
-  function drawOverview(bounds: Bounds, changing: FocusFrame | undefined) {
-    // Retain a fitted overview while changing the camera. A complete snapshot
-    // can be transformed without rerasterizing thousands of small markers.
-    if (camera.scale < 0.14 && !changing && overviewFrame?.coversTree && overviewFrame.selected === selected &&
+  function drawOverview(bounds: Bounds, changing: FocusFrame | undefined, margin: number) {
+    if (!changing && overviewFrame && overviewFrame.selected === selected &&
         overviewFrame.width === width && overviewFrame.height === height) {
       const previous = overviewFrame.camera;
       const factor = camera.scale / previous.scale;
-      // A tight range keeps the rasterized outlines from thinning or blurring
-      // while the bitmap is reused during a zoom.
-      if (factor >= 0.8 && factor <= 1.25) {
+      // Only a complete tree can be zoomed without exposing uncached areas.
+      const fitted = overviewFrame.coversTree && (factor === 1 ||
+        (camera.scale < 0.14 && factor >= 0.8 && factor <= 1.25));
+      if (fitted || canPan(overviewFrame, camera, width, height)) {
         overview.scale.set(factor);
-        overview.position.set(camera.x - previous.x * factor, camera.y - previous.y * factor);
+        overview.position.set(camera.x - (previous.x + overviewFrame.margin) * factor,
+          camera.y - (previous.y + overviewFrame.margin) * factor);
         return;
       }
     }
     overview.scale.set(1);
-    overview.position.set(0);
-    overviewSource.resize(width, height);
+    overview.position.set(-margin, -margin);
+    const bitmapWidth = width + 2 * margin;
+    const bitmapHeight = height + 2 * margin;
+    overviewSource.resize(bitmapWidth, bitmapHeight);
     const context = overviewSource.context2D;
-    const { x, y, scale } = camera;
+    const x = camera.x + margin;
+    const y = camera.y + margin;
+    const scale = camera.scale;
     context.setTransform(resolution, 0, 0, resolution, 0, 0);
-    context.clearRect(0, 0, width, height);
+    context.clearRect(0, 0, bitmapWidth, bitmapHeight);
     const cardWidth = cardW * scale;
     const cardHeight = cardH * scale;
     if (changing) {
@@ -513,7 +542,7 @@ export async function createRenderer(host: HTMLElement, actions: {
     }
     drawOverviewLinks(context, segments, bounds, x, y, scale, changing?.enterAlpha ?? 1);
     context.font = overviewFont;
-    if (fan) drawOverviewFan(context, fan, selected, x, y, scale, nameLayouts);
+    if (fan && intersects(fan.bounds, bounds)) drawOverviewFan(context, fan, selected, x, y, scale, nameLayouts);
 
     visitFrame(bounds, changing, (node, point, alpha) => {
       const palette = generationColors(node.generation);
@@ -543,7 +572,7 @@ export async function createRenderer(host: HTMLElement, actions: {
     const view = viewport();
     const coversTree = Boolean(treeBounds && inside(view, treeBounds.left, treeBounds.top) &&
       inside(view, treeBounds.right, treeBounds.bottom));
-    overviewFrame = changing ? undefined : { camera: { ...camera }, width, height, selected, coversTree };
+    overviewFrame = changing ? undefined : { camera: { ...camera }, width, height, margin, selected, coversTree };
   }
 
   function schedule() {
@@ -651,7 +680,7 @@ export async function createRenderer(host: HTMLElement, actions: {
       return;
     }
     drag += Math.abs(next.x - before.x) + Math.abs(next.y - before.y);
-    const other = [...pointers.entries()].find(([id]) => id !== event.pointerId)?.[1];
+    const other = pointers.size > 1 ? [...pointers.entries()].find(([id]) => id !== event.pointerId)?.[1] : undefined;
     if (other) {
       const previousDistance = Math.hypot(before.x - other.x, before.y - other.y);
       const nextDistance = Math.hypot(next.x - other.x, next.y - other.y);
@@ -840,7 +869,7 @@ export async function createRenderer(host: HTMLElement, actions: {
     for (const row of rows.values()) row.sort((a, b) => a.x - b.x);
     if (view === 'focus') center(focusKey, now);
     if (view === 'fit') fit(hasPrevious ? 250 : 0);
-    schedule();
+    refreshWorld();
   }
 
   return {
@@ -855,13 +884,13 @@ export async function createRenderer(host: HTMLElement, actions: {
       for (const { container } of views.values()) container.destroy({ children: true });
       views.clear();
       portraits.setSource(source);
-      schedule();
+      refreshWorld();
     },
     selection(key: string, flags: Branches) {
       selected = key;
       selectedNode = nodes.find(node => node.key === key) ?? fan?.byKey.get(key)?.node;
       collapsed = flags;
-      schedule();
+      refreshWorld();
     },
     destroy() {
       observer.disconnect();
