@@ -1,3 +1,5 @@
+import municipalities from './municipios.json' with { type: 'json' };
+
 export type GeoPoint = {
   lat: number;
   lng: number;
@@ -5,7 +7,7 @@ export type GeoPoint = {
   approx?: boolean;
 };
 
-const STORAGE_KEY = 'linaje:geocode:v1';
+const STORAGE_KEY = 'linaje:geocode:v2';
 const MIN_REQUEST_INTERVAL_MS = 1100;
 
 const FACILITY_PREFIX = /^(?:columbario|fosa|nicho|pante[oó]n|sepultura|tumba|fila|n[uú]mero|n[º°]\.?|cementerio|hospital|cl[ií]nica|sanatorio|maternidad|registro\s+civil|juzgado|ayuntamiento|iglesia|parroquia|catedral|bas[ií]lica|ermita|capilla|convento|monasterio|calle|c\/|carrer|avenida|av\.|avda\.|plaza|pl\.|paseo|camino|carretera|partida|casa|domicilio|barrio|grupo|bloque|portal|piso)\b/i;
@@ -49,48 +51,62 @@ function saveStorage() {
   }
 }
 
-/**
- * Builds ordered geocoding query candidates for a GEDCOM PLAC string.
- * Strips leading facility/address/cemetery segments when broader locality parts exist,
- * and progressively falls back to broader comma-separated regions.
- */
-export function placeCandidates(place: string): string[] {
-  const parts = place
-    .split(',')
-    .map(part => part.trim().replace(/\s+/g, ' '))
-    .filter(Boolean);
-  if (!parts.length) return [];
+function normalizedName(value: string) {
+  return normalizeKey(value).normalize('NFD').replace(/\p{M}/gu, '').replace(/’/g, "'");
+}
 
-  let start = 0;
-  while (parts.length - start > 2 && FACILITY_PREFIX.test(parts[start])) {
-    start++;
-  }
+type Municipality = GeoPoint & { province: string };
+const towns = new Map<string, Municipality[]>();
+const provinces = new Map<string, string>();
 
-  const candidates: string[] = [];
-  for (let i = start; i < parts.length; i++) {
-    const candidate = parts.slice(i).join(', ');
-    if (candidate && !candidates.includes(candidate)) {
-      candidates.push(candidate);
+function aliases(name: string) {
+  return new Set([name, ...name.split('/')].map(normalizedName));
+}
+
+for (const [province, rows] of Object.entries(municipalities)) {
+  for (const alias of aliases(province)) provinces.set(alias, province);
+  for (const [name, lat, lng] of rows as [string, number, number][]) {
+    const point = { lat, lng, province, label: name, approx: true };
+    const names = aliases(name);
+    if (name === 'Benissa') names.add('benisa');
+    for (const alias of names) {
+      const matches = towns.get(alias) ?? [];
+      matches.push(point);
+      towns.set(alias, matches);
     }
-    // Don't fall back to a single bare country if we already had 2+ parts
-    if (parts.length - i === 2) break;
   }
-  if (!candidates.length) {
-    candidates.push(parts.join(', '));
-  }
-  return candidates;
+}
+
+function spanishTown(parts: string[]): GeoPoint | undefined {
+  const names = parts.map(normalizedName);
+  const spain = /^(espana|espanya|spain|esp)$/.test(names.at(-1) ?? '');
+  if (spain) names.pop();
+  if (!names.length) return;
+
+  // A province may itself be a municipality. Never promote it to the
+  // requested town when there is a more specific, unrecognized place.
+  const provinceIndex = names.findIndex((name, i) => i > 0 && provinces.has(name));
+  if (provinceIndex < 0 && !spain) return;
+  const province = provinceIndex >= 0 ? provinces.get(names[provinceIndex]) : undefined;
+  const townIndex = province ? provinceIndex - 1 : 0;
+  let name = names[townIndex];
+  if (province === 'Alicante/Alacant' && name === 'venisa') name = 'benissa';
+  const matches = towns.get(name)?.filter(town => !province || town.province === province);
+  return matches?.length === 1 ? matches[0] : undefined;
+}
+
+function placeParts(place: string) {
+  const parts = place.replace(/\s*\(([^()]+)\)(?=\s*(?:,|$))/g,
+    (original, region: string) => provinces.has(normalizedName(region)) ? ', ' + region : original)
+    .split(',').map(part => part.trim().replace(/\s+/g, ' ')).filter(Boolean);
+  while (parts.length > 2 && FACILITY_PREFIX.test(parts[0])) parts.shift();
+  return parts;
 }
 
 export function getCachedPlace(place: string): GeoPoint | null | undefined {
   loadStorage();
-  const fullKey = normalizeKey(place);
-  if (memoryCache.has(fullKey)) return memoryCache.get(fullKey);
-  for (const candidate of placeCandidates(place)) {
-    const key = normalizeKey(candidate);
-    const hit = memoryCache.get(key);
-    if (hit) return hit;
-  }
-  return undefined;
+  const parts = placeParts(place);
+  return spanishTown(parts) ?? memoryCache.get(normalizeKey(parts.join(', ')));
 }
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
@@ -121,7 +137,8 @@ async function queryNominatim(query: string, signal?: AbortSignal): Promise<GeoP
 
   const url = new URL('https://nominatim.openstreetmap.org/search');
   url.searchParams.set('format', 'jsonv2');
-  url.searchParams.set('limit', '1');
+  url.searchParams.set('limit', '5');
+  url.searchParams.set('addressdetails', '1');
   url.searchParams.set('accept-language', 'es');
   url.searchParams.set('q', query);
 
@@ -132,46 +149,29 @@ async function queryNominatim(query: string, signal?: AbortSignal): Promise<GeoP
   if (!response.ok) {
     throw new Error(`Error del servicio de mapas (${response.status}).`);
   }
-  const results = (await response.json()) as Array<{ lat?: string; lon?: string; display_name?: string }>;
-  const first = results[0];
-  if (!first?.lat || !first?.lon) return null;
-  const lat = Number(first.lat);
-  const lng = Number(first.lon);
-  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
-  return { lat, lng, label: first.display_name };
+  const results = (await response.json()) as Array<{
+    lat: string; lon: string; name?: string; display_name?: string; address?: Record<string, string>;
+  }>;
+  const requested = normalizedName(query.split(',')[0]);
+  for (const result of results) {
+    const address = result.address ?? {};
+    const names = [result.name, address.city, address.town, address.village, address.municipality,
+      address.hamlet, address.suburb, address.locality, address.road];
+    if (!names.some(name => name && aliases(name).has(requested))) continue;
+    const lat = Number(result.lat);
+    const lng = Number(result.lon);
+    if (Number.isFinite(lat) && Number.isFinite(lng)) return { lat, lng, label: result.display_name };
+  }
+  return null;
 }
 
 export async function geocodePlace(place: string, signal?: AbortSignal): Promise<GeoPoint | null> {
-  loadStorage();
-  const fullKey = normalizeKey(place);
-  if (memoryCache.has(fullKey)) return memoryCache.get(fullKey) ?? null;
-
-  const candidates = placeCandidates(place);
-  for (let i = 0; i < candidates.length; i++) {
-    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-    const candidate = candidates[i];
-    const key = normalizeKey(candidate);
-    if (memoryCache.has(key)) {
-      const cached = memoryCache.get(key);
-      if (cached) {
-        const result: GeoPoint = i > 0 ? { ...cached, approx: true } : cached;
-        memoryCache.set(fullKey, result);
-        saveStorage();
-        return result;
-      }
-      continue;
-    }
-
-    const found = await queryNominatim(candidate, signal);
-    memoryCache.set(key, found);
-    if (found) {
-      const result: GeoPoint = i > 0 ? { ...found, approx: true } : found;
-      memoryCache.set(fullKey, result);
-      saveStorage();
-      return result;
-    }
-  }
-
-  memoryCache.set(fullKey, null);
-  return null;
+  const cached = getCachedPlace(place);
+  if (cached !== undefined) return cached;
+  const query = placeParts(place).join(', ');
+  if (!query) return null;
+  const found = await queryNominatim(query, signal);
+  memoryCache.set(normalizeKey(query), found);
+  if (found) saveStorage();
+  return found;
 }

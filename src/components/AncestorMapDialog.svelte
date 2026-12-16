@@ -289,6 +289,7 @@
     });
 
     background = mapBackground(instance, active => { basic = active; });
+    instance.attributionControl.addAttribution('<a href="https://municipedia.com/datos-abiertos/">Municipedia</a>');
 
     markerLayer = L.layerGroup().addTo(instance);
     map = instance;

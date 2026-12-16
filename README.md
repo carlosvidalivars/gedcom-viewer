@@ -72,3 +72,5 @@ El visor admite UTF-8 y UTF-16 con BOM. El límite de importación local es 100 
 ## Referencias
 
 [Topola 005c388](https://github.com/PeWu/topola/tree/005c38874e00e37d07c2c4737e9edd9883a33ddd) sirvió de referencia para la separación de vistas, el tratamiento de familias y los conectores. Sus diagramas usan jerarquías D3 y `d3-flextree`, con medición de cajas antes de distribuirlas. [Topola Viewer 3e2fe29](https://github.com/PeWu/topola-viewer/tree/3e2fe29753b19c044519714fec116f4fb8f23be6) sirvió de referencia para la navegación, el enfoque, los expansores, las transiciones y la ficha de persona. Ambos usan Apache 2.0. Linaje implementa la distribución y el renderizado de forma independiente y no incorpora código ni recursos gráficos de los proyectos de referencia.
+
+El catálogo local de municipios usa [Municipedia](https://municipedia.com/datos-abiertos/), con datos de INE, SEPE y ministerios, bajo licencia [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Se han seleccionado los nombres de municipio y provincia y las coordenadas, redondeadas a cinco decimales y agrupadas por provincia. Son referencias municipales aproximadas.
