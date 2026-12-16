@@ -5,6 +5,15 @@ pub fn run() {
     let builder = tauri::Builder::default();
     #[cfg(target_os = "android")]
     let builder = builder.plugin(tauri_plugin_linaje_credentials::init());
+    // Identify native map requests while preserving Android detection in the UI.
+    let mut context = tauri::generate_context!();
+    for window in &mut context.config_mut().app.windows {
+        window.user_agent = Some(format!(
+            "Linaje/{} ({}; app.linaje.viewer)",
+            env!("CARGO_PKG_VERSION"),
+            std::env::consts::OS
+        ));
+    }
     builder
         .invoke_handler(tauri::generate_handler![
             credentials::token_storage_available,
@@ -12,6 +21,6 @@ pub fn run() {
             credentials::store_github_token,
             credentials::forget_github_token,
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("No se pudo iniciar Linaje");
 }

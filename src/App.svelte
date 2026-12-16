@@ -5,7 +5,6 @@
   import { onMount, tick } from 'svelte';
   import { ArrowDown, ArrowUp, BookOpen, ChevronDown, CircleHelp, Crosshair, EllipsisVertical, Expand, FolderOpen, GitBranch,
     GitFork, ImagePlus, MapPin, Maximize, Minus, Plus, RefreshCw, Search, Shrink, SlidersHorizontal, Trees, Users, X, ScanSearch } from '@lucide/svelte';
-  import AncestorMapDialog from './components/AncestorMapDialog.svelte';
   import PersonPanel from './components/PersonPanel.svelte';
   import RepositoryDialog from './components/RepositoryDialog.svelte';
   import { tokenStorage, credentialAccount, forgetToken, readToken, rememberToken } from './lib/credentials';
@@ -61,7 +60,7 @@
   const findLocalMedia = $derived(localMedia(mediaFiles));
   let githubDialog = $state(false);
   let githubError = $state('');
-  let mapDialog = $state(false);
+  let MapDialog = $state.raw<typeof import('./components/AncestorMapDialog.svelte').default>();
   let mapLoading = $state(false);
   let mapError = $state('');
   let ancestorLocations = $state.raw<AncestorLocations>();
@@ -212,7 +211,7 @@
     status = '';
     searching = false;
     diagnostics = false;
-    mapDialog = false;
+    MapDialog = undefined;
     ancestorLocations = undefined;
     await Promise.all([updateLayout('fit'), select(data.root, false, false, undefined, !compact)]);
   }
@@ -396,7 +395,14 @@
     const ticket = ++mapRequest;
     const loaded = generation;
     const central = focus;
-    mapDialog = true;
+    try {
+      const module = await import('./components/AncestorMapDialog.svelte');
+      if (ticket !== mapRequest || loaded !== generation || central !== focus) return;
+      MapDialog = module.default;
+    } catch (e) {
+      if (ticket === mapRequest && loaded === generation) error = 'No se pudo abrir el mapa. ' + describe(e);
+      return;
+    }
     mapLoading = true;
     mapError = '';
     ancestorLocations = undefined;
@@ -541,7 +547,7 @@
 
   // Leave native Back untouched on the main screen. While a surface is open,
   // dismiss the topmost one, just as Escape would on the desktop.
-  const interceptBack = $derived(Boolean(githubDialog || mapDialog || mobilePopover || searching ||
+  const interceptBack = $derived(Boolean(githubDialog || MapDialog || mobilePopover || searching ||
     (compact && panel) || fullscreen));
   $effect(() => {
     if (!android || !isTauri() || !interceptBack) return;
@@ -560,7 +566,7 @@
   });
 
   function fullscreenKeys(event: KeyboardEvent) {
-    if (event.key !== 'Escape' || githubDialog || mapDialog || document.querySelector('dialog[open]')) return;
+    if (event.key !== 'Escape' || githubDialog || MapDialog || document.querySelector('dialog[open]')) return;
     if (mobilePopover) {
       event.preventDefault();
       mobilePopover = null;
@@ -817,6 +823,6 @@
   {#if dragging}<div class="drop-overlay"><FolderOpen size={38} /><strong>Suelta tu archivo GEDCOM</strong></div>{/if}
   {#if githubDialog}<RepositoryDialog initial={repo} {knownToken} {tokenStoreLabel} {savedAccount} forget={forgetSavedToken}
     {busy} error={githubError} dismiss={() => { githubDialog = false; }} {connect} {save} />{/if}
-  {#if mapDialog}<AncestorMapDialog data={ancestorLocations} loading={mapLoading} error={mapError}
-    select={(id) => void select(id, true, true)} dismiss={() => { mapDialog = false; }} />{/if}
+  {#if MapDialog}<MapDialog data={ancestorLocations} loading={mapLoading} error={mapError}
+    select={(id) => void select(id, true, true)} dismiss={() => { MapDialog = undefined; }} />{/if}
 </div>

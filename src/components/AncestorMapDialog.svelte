@@ -1,7 +1,8 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import L from 'leaflet';
   import 'leaflet/dist/leaflet.css';
+  import { mapBackground } from '../lib/map-background';
   import { AlertCircle, ChevronRight, LoaderCircle, MapPin, Maximize, X } from '@lucide/svelte';
   import { cardDate, displayName, eventNames, life } from '../lib/format';
   import { geocodePlace, getCachedPlace } from '../lib/geocoding';
@@ -42,6 +43,8 @@
   let dialog: HTMLDialogElement;
   let mapHost: HTMLDivElement;
   let map: L.Map | undefined;
+  let basic = $state(false);
+  let background: ReturnType<typeof mapBackground> | undefined;
   let markerLayer: L.LayerGroup | undefined;
   let markers = new Map<string, L.Marker>();
 
@@ -221,6 +224,7 @@
 
     const initialResolved: Record<string, GeoPoint> = {};
     const pending: string[] = [];
+    const missing: string[] = [];
     for (const place of uniquePlaces) {
       const cached = getCachedPlace(place);
       if (cached) {
@@ -228,9 +232,10 @@
       } else if (cached === undefined) {
         pending.push(place);
       } else {
-        unresolved = [...unresolved, place];
+        missing.push(place);
       }
     }
+    unresolved = missing;
     resolved = initialResolved;
 
     if (!pending.length) return;
@@ -283,11 +288,7 @@
       zoomControl: true,
     });
 
-    L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
-      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>',
-      subdomains: 'abcd',
-      maxZoom: 19,
-    }).addTo(instance);
+    background = mapBackground(instance, active => { basic = active; });
 
     markerLayer = L.layerGroup().addTo(instance);
     map = instance;
@@ -300,6 +301,7 @@
 
     return () => {
       resizeObserver.disconnect();
+      background?.destroy();
       instance.remove();
       map = undefined;
       markerLayer = undefined;
@@ -318,11 +320,26 @@
     }
   }
 
+  async function revealCluster(key: string) {
+    activeClusterKey = key;
+    // Wait for the previous card to collapse and the new rows to be laid out.
+    await tick();
+    if (activeClusterKey !== key || !dialog?.open) return;
+    const list = dialog.querySelector<HTMLElement>('.cluster-list');
+    const card = list?.querySelector<HTMLElement>('.cluster-card.selected');
+    if (!list || !card) return;
+    const top = card.getBoundingClientRect().top;
+    const first = card.querySelector('.ancestor-row')?.getBoundingClientRect();
+    // On short screens prioritize the person and event over a long place heading.
+    const target = first && first.bottom - top + 6 > list.clientHeight ? first.top : top;
+    list.scrollTop += target - list.getBoundingClientRect().top - 6;
+  }
+
   function focusCluster(cluster: LocationCluster) {
-    activeClusterKey = cluster.key;
+    void revealCluster(cluster.key);
     if (!map) return;
     const targetZoom = Math.max(map.getZoom(), 9);
-    map.flyTo([cluster.lat, cluster.lng], Math.min(targetZoom, 12), { duration: 0.45 });
+    map.flyTo([cluster.lat, cluster.lng], Math.min(targetZoom, 12, map.getMaxZoom()), { duration: 0.45 });
   }
 
   // Sync markers whenever clusters or activeClusterKey change
@@ -355,9 +372,7 @@
           `${cluster.title} (${cluster.peopleCount} ${cluster.peopleCount === 1 ? 'persona' : 'personas'})`,
           { direction: 'top', offset: [0, -size / 2] },
         )
-        .on('click', () => {
-          activeClusterKey = cluster.key;
-        });
+        .on('click', () => { void revealCluster(cluster.key); });
 
       marker.addTo(markerLayer);
       markers.set(cluster.key, marker);
@@ -429,6 +444,12 @@
         >
           <Maximize size={15} /> Ajustar vista
         </button>
+      {/if}
+      {#if basic}
+        <div class="map-fallback" role="status">
+          Mapa básico sin conexión al servidor
+          <button type="button" onclick={() => background?.retry()}>Reintentar</button>
+        </div>
       {/if}
       {#if geocoding}
         <div class="map-progress" role="status" aria-live="polite">
@@ -644,7 +665,32 @@
     position: absolute;
     inset: 0;
     z-index: 0;
+    background: #d3e7ed;
   }
+  .map-canvas :global(.map-city) {
+    text-align: center;
+    font: 600 12px/20px var(--font-sans);
+    text-shadow: 0 0 3px white, 0 0 3px white;
+    pointer-events: none;
+  }
+  .map-fallback {
+    position: absolute;
+    bottom: 24px;
+    left: 8px;
+    right: 8px;
+    margin: auto;
+    width: fit-content;
+    padding: 5px 10px;
+    background: #fffffff2;
+    border-radius: 8px;
+    font-size: 12px;
+  }
+  .map-fallback button {
+    color: var(--accent);
+    font-weight: 800;
+    text-decoration: underline;
+  }
+  .map-fallback + .map-progress { bottom: 76px; }
   .map-fit-btn {
     position: absolute;
     z-index: 400;
@@ -660,7 +706,7 @@
     position: absolute;
     z-index: 400;
     left: 12px;
-    bottom: 12px;
+    bottom: 24px;
     display: inline-flex;
     align-items: center;
     gap: 7px;
@@ -724,6 +770,7 @@
     gap: 8px;
   }
   .cluster-card {
+    flex: none;
     border: 1px solid var(--line);
     border-radius: 6px;
     background: var(--white);
@@ -808,6 +855,7 @@
     overflow-wrap: anywhere;
   }
   .ancestor-meta {
+    overflow-wrap: anywhere;
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -858,7 +906,7 @@
     font-size: 12px;
     background: #eff5f2;
     flex: none;
-    max-height: 150px;
+    max-height: min(150px, 30%);
     overflow: auto;
   }
   .unresolved-box summary {
@@ -915,15 +963,54 @@
       height: min(90dvh, 840px);
     }
     .map-header {
-      padding: 12px 14px;
+      padding: 10px 12px;
+      position: relative;
     }
+    .map-header > .icon-button {
+      position: absolute;
+      right: 8px;
+      top: 8px;
+    }
+    .map-title-row {
+      padding-right: 36px;
+    }
+    .map-filters {
+      max-width: 100%;
+      overflow-x: auto;
+    }
+    .map-filters button {
+      padding: 0 6px;
+    }
+    .sidebar-summary {
+      padding: 6px 10px;
+      flex-wrap: wrap;
+    }
+    .ancestor-name { font-size: 14px; }
+    .ancestor-meta, .ancestor-subplace { font-size: 12px; }
+    .cluster-list { padding: 6px; }
     .map-body {
       grid-template-columns: minmax(0, 1fr);
-      grid-template-rows: minmax(220px, 52%) minmax(0, 48%);
+      grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
     }
     .map-sidebar {
       border-left: 0;
       border-top: 1px solid var(--line);
     }
+  }
+
+  @media (min-width: 560px) and (max-height: 500px) {
+    .ancestor-map-dialog { height: calc(100dvh - 24px); }
+    .map-body {
+      grid-template-columns: minmax(0, 1fr) minmax(260px, 44%);
+      grid-template-rows: minmax(0, 1fr);
+    }
+    .map-sidebar {
+      border-left: 1px solid var(--line);
+      border-top: 0;
+    }
+    .map-header { padding: 6px 10px; }
+    .map-title-group { padding-right: 36px; gap: 4px; }
+    .map-title-row { padding-right: 0; flex: 1 1 200px; }
+    .map-badge { display: none; }
   }
 </style>

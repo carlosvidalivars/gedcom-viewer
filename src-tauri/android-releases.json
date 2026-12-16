@@ -1,6 +1,6 @@
 {
-  "latestVersion": "0.1.2",
-  "latestVersionCode": 1002,
+  "latestVersion": "0.1.4",
+  "latestVersionCode": 1004,
   "releases": [
     {
       "version": "0.1.1",
@@ -29,6 +29,34 @@
       "zipBytes": 4482275,
       "certSha256": "d54e18092d883ead7ae60749503bf2f6b91bc5791179483050289671ecfadb43",
       "note": "Optimiza el paneo del árbol reutilizando tarjetas en desplazamientos cortos y fija el patrón de líneas punteadas"
+    },
+    {
+      "version": "0.1.3",
+      "versionCode": 1003,
+      "builtAt": "2026-12-15T22:29:40.288Z",
+      "commit": "d71f243",
+      "branch": "main",
+      "dirty": true,
+      "apkName": "Linaje-v0.1.3-arm64.apk",
+      "apkBytes": 11954433,
+      "zipName": "Linaje-v0.1.3-arm64.zip",
+      "zipBytes": 4561467,
+      "certSha256": "d54e18092d883ead7ae60749503bf2f6b91bc5791179483050289671ecfadb43",
+      "note": "Añade mapa de fondo Natural Earth, carga diferida del mapa de antepasados y user agent propio de la app"
+    },
+    {
+      "version": "0.1.4",
+      "versionCode": 1004,
+      "builtAt": "2026-12-15T22:38:55.926Z",
+      "commit": "d71f243",
+      "branch": "main",
+      "dirty": true,
+      "apkName": "Linaje-v0.1.4-arm64.apk",
+      "apkBytes": 11954433,
+      "zipName": "Linaje-v0.1.4-arm64.zip",
+      "zipBytes": 4561005,
+      "certSha256": "d54e18092d883ead7ae60749503bf2f6b91bc5791179483050289671ecfadb43",
+      "note": "Mapa de antepasados: fondo Natural Earth sin tiles externos, scroll inteligente a la ficha seleccionada y arreglo de lugares no resueltos"
     }
   ]
 }
