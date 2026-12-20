@@ -33,13 +33,13 @@
   import RepositoryDialog from './components/RepositoryDialog.svelte';
   import { tokenStorage, credentialAccount, forgetToken, readToken, rememberToken } from './lib/credentials';
   import { connectEngine } from './lib/engine';
-  import { displayName, life, marriageLocality } from './lib/format';
+  import { cardDate, displayName, life, marriageLocality } from './lib/format';
   import { zoomLabels, type ZoomLevel } from './lib/zoom';
   import { clean, defaults, readSettings, repositoryKey, saveSettings, synchronize } from './lib/github';
   import type { Repo, RepositoryContext, Snapshot } from './lib/github';
   import { localMedia, portraitSource } from './lib/photo-source';
   import type { createRenderer } from './lib/renderer';
-  import type { AncestorLocations, Branches, Details, Direction, Kinship, Layout, Mode, SearchResult, Stats, TreeInsights, TreeNode } from './lib/types';
+  import type { AncestorLocations, Branches, Details, Direction, Kinship, Layout, Mode, SearchMatchField, SearchResult, SearchScope, Stats, TreeInsights, TreeNode } from './lib/types';
 
   let engine: ReturnType<typeof connectEngine>;
   let renderer = $state.raw<Awaited<ReturnType<typeof createRenderer>>>();
@@ -63,6 +63,7 @@
   let panel = $state(true);
   const android = /Android/i.test(navigator.userAgent);
   let compact = $state(false);
+  let searchArea: HTMLDivElement;
   let searchInput: HTMLInputElement;
   let mobilePopover = $state<'view' | 'menu' | null>(null);
   let fullscreen = $state(false);
@@ -98,10 +99,41 @@
   let savedAccount = $state<string>();
   let diagnostics = $state(false);
   let query = $state('');
+  let searchScope = $state<SearchScope>('all');
   let results = $state<SearchResult[]>([]);
+  let searchTotal = $state(0);
   let searching = $state(false);
   let searchPending = $state(false);
   let resultIndex = $state(-1);
+  const searchScopes: { value: SearchScope; label: string }[] = [
+    { value: 'all', label: 'Todo' },
+    { value: 'nickname', label: 'Mote' },
+    { value: 'place', label: 'Lugar' },
+    { value: 'occupation', label: 'Oficio' },
+    { value: 'date', label: 'Año' },
+    { value: 'source', label: 'Fuente' },
+    { value: 'notes', label: 'Notas' },
+  ];
+  const matchFieldLabels: Record<SearchMatchField, string> = {
+    nickname: 'Mote',
+    alias: 'Alias',
+    place: 'Lugar',
+    occupation: 'Oficio',
+    date: 'Fecha',
+    source: 'Fuente',
+    note: 'Nota',
+  };
+  const searchPlaceholder = $derived.by(() => {
+    switch (searchScope) {
+      case 'nickname': return 'Buscar por mote o apodo…';
+      case 'place': return 'Buscar localidad, provincia o parroquia…';
+      case 'occupation': return 'Buscar profesión u oficio…';
+      case 'date': return 'Año o rango (ej. 1900-1920)…';
+      case 'source': return 'Buscar por título de fuente…';
+      case 'notes': return 'Buscar texto en notas…';
+      default: return compact ? 'Nombre, mote, lugar, año…' : 'Buscar por nombre, mote, lugar, oficio, año o ID';
+    }
+  });
   let history = $state<string[]>([]);
   let historyIndex = $state(-1);
   const canBack = $derived(historyIndex > 0);
@@ -241,7 +273,9 @@
     details = undefined;
     path = undefined;
     query = '';
+    searchScope = 'all';
     results = [];
+    searchTotal = 0;
     status = '';
     searching = false;
     searchPending = false;
@@ -401,24 +435,27 @@
     }
   }
 
-  function onSearch() {
+  function onSearch(immediate = false) {
     clearTimeout(searchTimer);
     const ticket = ++searchRequest;
     const loaded = generation;
     const input = query.trim();
+    const scope = searchScope;
     resultIndex = -1;
-    searching = input.length > 0;
     if (!input) {
       results = [];
+      searchTotal = 0;
       searchPending = false;
       return;
     }
+    searching = true;
     searchPending = true;
-    searchTimer = setTimeout(async () => {
+    const run = async () => {
       try {
-        const next = await engine.request('search', { query: input });
+        const next = await engine.request('search', { query: input, scope, limit: 40 });
         if (loaded === generation && ticket === searchRequest) {
-          results = next;
+          results = next.results;
+          searchTotal = next.total;
           searchPending = false;
         }
       } catch (e) {
@@ -427,7 +464,28 @@
           error = describe(e);
         }
       }
-    }, 80);
+    };
+    if (immediate) void run();
+    else searchTimer = setTimeout(run, 80);
+  }
+
+  function setSearchScope(next: SearchScope) {
+    clearTimeout(blurTimer);
+    searchScope = next;
+    searching = true;
+    if (query.trim()) onSearch(true);
+    else {
+      results = [];
+      searchTotal = 0;
+      searchPending = false;
+    }
+    searchInput?.focus();
+  }
+
+  function formatMatchText(field: SearchMatchField, text: string) {
+    if (field !== 'date') return text;
+    const sep = text.indexOf(' · ');
+    return sep > 0 ? `${text.slice(0, sep + 3)}${cardDate(text.slice(sep + 3))}` : cardDate(text);
   }
 
   function pick(person: SearchResult) {
@@ -438,6 +496,7 @@
     searching = false;
     searchPending = false;
     results = [];
+    searchTotal = 0;
     void select(person.id, true, true);
   }
 
@@ -762,30 +821,102 @@
 <div class="shell" class:tree-fullscreen={fullscreen}>
   <header class="topbar">
     <div class="wordmark"><img class="brand-icon" src="./linaje.svg" alt="" /><span class="brand-name">Linaje</span></div>
-    <div class="search-area">
+    <div class="search-area" bind:this={searchArea}
+      onfocusout={(event) => {
+        if (searchArea.contains(event.relatedTarget as Node | null)) return;
+        blurTimer = setTimeout(() => { searching = false; }, 170);
+      }}>
       <div class="search-field">
         <Search size={18} />
-        <input bind:this={searchInput} enterkeyhint="search" autocapitalize="words" autocomplete="off" aria-label="Buscar personas" placeholder={compact ? 'Buscar persona…' : 'Buscar por nombre o identificador'} bind:value={query}
-          disabled={!stats || busy} oninput={onSearch} onkeydown={searchKeys} role="combobox"
+        {#if searchScope !== 'all'}
+          <button type="button" class="scope-active-pill" title="Quitar filtro de búsqueda"
+            onmousedown={(event) => event.preventDefault()}
+            onclick={() => setSearchScope('all')}>
+            {searchScopes.find(item => item.value === searchScope)?.label}
+            <X size={11} />
+          </button>
+        {/if}
+        <input bind:this={searchInput} enterkeyhint="search" autocapitalize="words" autocomplete="off" aria-label="Buscar personas" placeholder={searchPlaceholder} bind:value={query}
+          disabled={!stats || busy} oninput={() => onSearch()} onkeydown={searchKeys} role="combobox"
           aria-autocomplete="list" aria-expanded={searching} aria-controls={searching ? 'person-results' : undefined}
           aria-activedescendant={searching && resultIndex >= 0 ? `person-option-${resultIndex}` : undefined}
-          onfocus={() => { mobilePopover = null; if (query.trim()) onSearch(); }} onblur={() => { blurTimer = setTimeout(() => { searching = false; }, 170); }} />
-        {#if query}<button type="button" class="icon-button" aria-label="Borrar búsqueda" onclick={() => { query = ''; onSearch(); }}><X size={15} /></button>{/if}
+          onfocus={() => { clearTimeout(blurTimer); mobilePopover = null; searching = true; if (query.trim()) onSearch(true); }} />
+        {#if query || searchScope !== 'all'}<button type="button" class="icon-button" aria-label="Borrar búsqueda"
+          onmousedown={(event) => event.preventDefault()}
+          onclick={() => { if (query) { query = ''; onSearch(); } else setSearchScope('all'); }}><X size={15} /></button>{/if}
       </div>
       {#if searching}
-        <div class="search-results" id="person-results" role="listbox" aria-label="Resultados de personas">
-          {#each results as person, i (person.id)}
-            {@const subtitle = [life(person.birth ?? '', person.death ?? ''), marriageLocality(person.birthPlace ?? '')].filter(Boolean).join(' · ')}
-            <button class:highlight={i === resultIndex} role="option" aria-selected={i === resultIndex} id={`person-option-${i}`} type="button" onclick={() => pick(person)}>
-              <span class="search-item-main">
-                <strong>{displayName(person)}</strong>
-                {#if subtitle}<span class="search-item-meta">{subtitle}</span>{/if}
-              </span>
-              <small>{person.id}</small>
-            </button>
-          {:else}
-            <p>{searchPending ? 'Buscando…' : 'Sin coincidencias'}</p>
-          {/each}
+        <div class="search-results">
+          <div class="search-scopes" role="group" aria-label="Filtrar campo de búsqueda">
+            {#each searchScopes as item (item.value)}
+              <button type="button" class="scope-chip" class:active={searchScope === item.value}
+                aria-pressed={searchScope === item.value}
+                onmousedown={(event) => event.preventDefault()}
+                onclick={() => setSearchScope(item.value)}>
+                {item.label}
+              </button>
+            {/each}
+          </div>
+          <div id="person-results" role="listbox" aria-label="Resultados de personas">
+            {#if !query.trim()}
+              <p class="search-hint">
+                {#if searchScope === 'date'}
+                  Escribe un año (<code>1958</code>), mes (<code>mayo</code>) o rango (<code>1900-1920</code>).
+                {:else if searchScope === 'notes'}
+                  Busca palabras dentro de las notas personales y familiares.
+                {:else if searchScope === 'place'}
+                  Busca por pueblo, ciudad, provincia o parroquia.
+                {:else if searchScope === 'nickname'}
+                  Busca por apodo o mote registrado (<code>NICK</code>).
+                {:else if searchScope === 'occupation'}
+                  Busca por profesión, oficio o evento.
+                {:else if searchScope === 'source'}
+                  Busca personas vinculadas a una fuente documental.
+                {:else}
+                  Combina campos libremente: <code>Valencia 1958</code>, <code>1900-1920</code>, <code>mote:</code>, <code>lugar:</code>, <code>nota:</code>…
+                {/if}
+              </p>
+            {:else}
+              {#if !searchPending && results.length > 0}
+                <div class="search-count">
+                  {#if searchTotal > results.length}
+                    Mostrando {results.length} de {searchTotal.toLocaleString('es')} coincidencias
+                  {:else}
+                    {searchTotal} {searchTotal === 1 ? 'coincidencia' : 'coincidencias'}
+                  {/if}
+                </div>
+              {/if}
+              {#each results as person, i (person.id)}
+                {@const subtitle = [life(person.birth ?? '', person.death ?? ''), marriageLocality(person.birthPlace ?? ''), person.matchField !== 'occupation' ? person.occupation : ''].filter(Boolean).join(' · ')}
+                <button class="search-option" class:highlight={i === resultIndex} role="option" aria-selected={i === resultIndex} id={`person-option-${i}`} type="button"
+                  onmousedown={(event) => event.preventDefault()}
+                  onclick={() => pick(person)}>
+                  <span class="search-item-main">
+                    <strong>{displayName(person)}</strong>
+                    {#if subtitle}<span class="search-item-meta">{subtitle}</span>{/if}
+                    {#if person.matchField && person.matchText}
+                      <span class="search-match">
+                        <span class={`search-match-tag is-${person.matchField}`}>{matchFieldLabels[person.matchField]}</span>
+                        <span class="search-match-text">{formatMatchText(person.matchField, person.matchText)}</span>
+                      </span>
+                    {/if}
+                  </span>
+                  <small>{person.id}</small>
+                </button>
+              {:else}
+                <div class="search-empty">
+                  <p>{searchPending ? 'Buscando…' : 'Sin coincidencias'}</p>
+                  {#if !searchPending && searchScope === 'all'}
+                    <button type="button" class="search-fallback-btn"
+                      onmousedown={(event) => event.preventDefault()}
+                      onclick={() => setSearchScope('notes')}>
+                      Buscar «{query.trim()}» en notas
+                    </button>
+                  {/if}
+                </div>
+              {/each}
+            {/if}
+          </div>
         </div>
       {/if}
     </div>

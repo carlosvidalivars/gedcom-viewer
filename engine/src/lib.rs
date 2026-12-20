@@ -1,6 +1,7 @@
 mod gedcom;
 mod graph;
 mod insights;
+mod search;
 
 use serde::Serialize;
 use std::collections::HashMap;
@@ -27,6 +28,7 @@ struct Person {
     nicknames: Vec<String>,
     alternate_names: Vec<String>,
     search: String,
+    rich_search: String,
     sex: String,
     events: Vec<Event>,
     evidence: Evidence,
@@ -99,23 +101,6 @@ pub(crate) struct PersonLabel<'a> {
     nicknames: &'a Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     alternate_names: &'a Vec<String>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct SearchResult<'a> {
-    id: &'a str,
-    name: &'a str,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    nicknames: &'a Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    alternate_names: &'a Vec<String>,
-    #[serde(skip_serializing_if = "str::is_empty")]
-    birth: &'a str,
-    #[serde(skip_serializing_if = "str::is_empty")]
-    death: &'a str,
-    #[serde(skip_serializing_if = "str::is_empty")]
-    birth_place: &'a str,
 }
 
 #[derive(Serialize)]
@@ -296,65 +281,11 @@ impl Tree {
     }
 
     pub fn search(&self, query: &str, limit: usize) -> String {
-        let normalized = gedcom::normalize(query);
-        let terms: Vec<_> = normalized.split_whitespace().collect();
-        let cap = limit.min(100);
-        if terms.is_empty() || cap == 0 {
-            return "[]".into();
-        }
-        let mut matches: Vec<(u8, usize)> = Vec::new();
-        for (index, person) in self.people.iter().enumerate() {
-            if !terms.iter().all(|term| person.search.contains(term)) {
-                continue;
-            }
-            let tier = if person.id.eq_ignore_ascii_case(query.trim()) {
-                0
-            } else {
-                let first = terms[0];
-                // person.search starts with "{id} {name}..."
-                let after_id = person
-                    .search
-                    .split_once(' ')
-                    .map_or(person.search.as_str(), |(_, rest)| rest);
-                if after_id.starts_with(first) {
-                    1
-                } else if terms.iter().all(|term| {
-                    person.search.starts_with(term)
-                        || person
-                            .search
-                            .match_indices(term)
-                            .any(|(pos, _)| pos == 0 || person.search.as_bytes()[pos - 1] == b' ')
-                }) {
-                    2
-                } else {
-                    3
-                }
-            };
-            matches.push((tier, index));
-        }
-        if matches.len() > cap {
-            matches.select_nth_unstable_by_key(cap, |&(tier, idx)| (tier, idx));
-            matches.truncate(cap);
-        }
-        matches.sort_unstable_by_key(|&(tier, idx)| (tier, idx));
-        let results: Vec<_> = matches
-            .into_iter()
-            .map(|(_, index)| {
-                let person = &self.people[index];
-                let birth = person.events.iter().find(|e| e.kind == "BIRT");
-                let death = person.events.iter().find(|e| e.kind == "DEAT");
-                SearchResult {
-                    id: &person.id,
-                    name: &person.name,
-                    nicknames: &person.nicknames,
-                    alternate_names: &person.alternate_names,
-                    birth: birth.map_or("", |e| e.date.as_str()),
-                    death: death.map_or("", |e| e.date.as_str()),
-                    birth_place: birth.map_or("", |e| e.place.as_str()),
-                }
-            })
-            .collect();
-        serde_json::to_string(&results).unwrap()
+        search::search_list(self, query, limit)
+    }
+
+    pub fn search_scoped(&self, query: &str, scope: &str, limit: usize) -> String {
+        search::search_response(self, query, scope, limit)
     }
 
     pub fn details(&self, id: &str) -> Result<String, String> {

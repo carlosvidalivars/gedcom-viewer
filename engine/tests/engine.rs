@@ -1560,3 +1560,89 @@ fn ancestor_locations_includes_parent_child_migration_links() {
     let result = json(&tree.ancestor_locations("@I1@").unwrap());
     assert_eq!(result["links"], serde_json::json!([["@I2@", "@I1@"]]));
 }
+
+#[test]
+fn search_supports_places_occupations_dates_ranges_sources_prefixes_and_notes() {
+    let gedcom = "\
+0 HEAD
+1 CHAR UTF-8
+0 @I1@ INDI
+1 NAME Manuel /Serra Latorre/
+2 NICK El Cacho
+1 SEX M
+1 BIRT
+2 DATE 14 MAY 1904
+2 PLAC Benissa, Alicante, España
+1 OCCU Carpintero ebanista
+1 SOUR @S1@
+1 NOTE Emigró a Argelia en su juventud.
+0 @I2@ INDI
+1 NAME María /Vidal Torres/
+1 SEX F
+1 BIRT
+2 DATE 3 FEB 1908
+2 PLAC Altea, Alicante, España
+1 OCCU Maestra nacional
+0 @I3@ INDI
+1 NAME Vicente /Serra Vidal/
+1 SEX M
+1 BIRT
+2 DATE 1935
+2 PLAC Dénia, Alicante, España
+0 @F1@ FAM
+1 HUSB @I1@
+1 WIFE @I2@
+1 CHIL @I3@
+1 MARR
+2 DATE 12 OCT 1930
+2 PLAC Calpe, Alicante, España
+0 @S1@ SOUR
+1 TITL Padrón municipal de Benissa
+0 TRLR
+";
+    let tree = Tree::parse(gedcom.as_bytes()).unwrap();
+
+    // Place search (birth place + marriage place)
+    let benissa = json(&tree.search_scoped("benissa", "place", 20));
+    assert_eq!(benissa["total"], 1);
+    assert_eq!(ids(&benissa["results"]), ["@I1@"]);
+    assert_eq!(benissa["results"][0]["matchField"], "place");
+
+    let calpe = json(&tree.search_scoped("calpe", "all", 20));
+    assert_eq!(ids(&calpe["results"]), ["@I1@", "@I2@"]);
+    assert_eq!(calpe["results"][0]["matchField"], "place");
+
+    // Occupation search
+    let prof = json(&tree.search_scoped("ebanista", "all", 20));
+    assert_eq!(ids(&prof["results"]), ["@I1@"]);
+    assert_eq!(prof["results"][0]["matchField"], "occupation");
+
+    // Year range & Spanish month search
+    let range = json(&tree.search_scoped("1900-1910", "all", 20));
+    assert_eq!(ids(&range["results"]), ["@I1@", "@I2@"]);
+    assert_eq!(range["results"][0]["matchField"], "date");
+
+    let mayo = json(&tree.search_scoped("mayo 1904", "date", 20));
+    assert_eq!(ids(&mayo["results"]), ["@I1@"]);
+
+    // Source title search
+    let src = json(&tree.search_scoped("padron", "source", 20));
+    assert_eq!(ids(&src["results"]), ["@I1@"]);
+    assert_eq!(src["results"][0]["matchField"], "source");
+
+    // Combined multi-field query + inline prefixes
+    let combo = json(&tree.search_scoped("serra lugar:denia 1935", "all", 20));
+    assert_eq!(ids(&combo["results"]), ["@I3@"]);
+
+    let nick_prefix = json(&tree.search_scoped("mote:cacho sexo:m", "all", 20));
+    assert_eq!(ids(&nick_prefix["results"]), ["@I1@"]);
+    assert_eq!(nick_prefix["results"][0]["matchField"], "nickname");
+
+    // Notes: excluded from default "all", included with scope "notes" or "nota:" prefix
+    assert!(ids(&json(&tree.search("argelia", 10))).is_empty());
+    let note_scoped = json(&tree.search_scoped("argelia", "notes", 20));
+    assert_eq!(ids(&note_scoped["results"]), ["@I1@"]);
+    assert_eq!(note_scoped["results"][0]["matchField"], "note");
+    let note_prefix = json(&tree.search_scoped("nota:argelia", "all", 20));
+    assert_eq!(ids(&note_prefix["results"]), ["@I1@"]);
+}

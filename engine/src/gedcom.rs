@@ -631,7 +631,40 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Tree, String> {
             ));
         }
     }
+    build_rich_search(&mut tree);
     Ok(tree)
+}
+
+fn build_rich_search(tree: &mut Tree) {
+    let families = &tree.families;
+    let sources = &tree.sources;
+    for person in &mut tree.people {
+        let mut buf = String::new();
+        for event in &person.events {
+            push_normalized(&mut buf, &event.place);
+            push_normalized(&mut buf, &event.date);
+            push_normalized(&mut buf, &event.value);
+        }
+        for id in &person.evidence.source_ids {
+            if let Some(src) = sources.get(id) {
+                push_normalized(&mut buf, &src.title);
+            }
+        }
+        for &f in &person.unions {
+            let fam = &families[f];
+            for event in &fam.events {
+                push_normalized(&mut buf, &event.place);
+                push_normalized(&mut buf, &event.date);
+                push_normalized(&mut buf, &event.value);
+            }
+            for id in &fam.evidence.source_ids {
+                if let Some(src) = sources.get(id) {
+                    push_normalized(&mut buf, &src.title);
+                }
+            }
+        }
+        person.rich_search = buf;
+    }
 }
 
 fn link(tree: &mut Tree, f: usize, p: usize, adult: bool) {

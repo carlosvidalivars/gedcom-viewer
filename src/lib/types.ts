@@ -1,8 +1,18 @@
 export type Mode = 'relatives' | 'ancestors' | 'descendants';
 export type Direction = 'up' | 'down';
 export type Branches = Record<string, Partial<Record<Direction, string[]>>>;
+export type SearchScope = 'all' | 'nickname' | 'place' | 'occupation' | 'date' | 'source' | 'notes';
+export type SearchMatchField = 'nickname' | 'alias' | 'place' | 'occupation' | 'date' | 'source' | 'note';
 export type PersonLabel = { id: string; name: string; nicknames?: string[]; alternateNames?: string[] };
-export type SearchResult = PersonLabel & { birth?: string; death?: string; birthPlace?: string };
+export type SearchResult = PersonLabel & {
+  birth?: string;
+  death?: string;
+  birthPlace?: string;
+  occupation?: string;
+  matchField?: SearchMatchField;
+  matchText?: string;
+};
+export type SearchResponse = { total: number; results: SearchResult[] };
 export type TreeNode = PersonLabel & {
   key: string;
   sex: string; birth: string; birthPlace: string; death: string; deathPlace: string; occupation: string;
@@ -124,7 +134,7 @@ export type TreeInsights = {
 export interface Operations {
   load: { input: { bytes: ArrayBuffer }; output: Stats };
   layout: { input: { id: string; mode: Mode; depth: number; collapsed: Branches; showSiblings: boolean }; output: Layout };
-  search: { input: { query: string }; output: SearchResult[] };
+  search: { input: { query: string; scope?: SearchScope; limit?: number }; output: SearchResponse };
   details: { input: { id: string }; output: Details };
   kinship: { input: { from: string; to: string }; output: Kinship };
   ancestorLocations: { input: { id: string }; output: AncestorLocations };

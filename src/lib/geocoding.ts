@@ -46,7 +46,7 @@ function saveStorage() {
       if (value) serialized[key] = value;
     }
     localStorage.setItem(STORAGE_KEY, JSON.stringify(serialized));
-    if (STORAGE_KEY !== 'linaje:geocode:v2') localStorage.removeItem('linaje:geocode:v2');
+    localStorage.removeItem('linaje:geocode:v2');
   } catch {
     // Ignore storage errors
   }
