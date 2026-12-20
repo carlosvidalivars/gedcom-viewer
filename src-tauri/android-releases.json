@@ -1,6 +1,6 @@
 {
-  "latestVersion": "0.1.4",
-  "latestVersionCode": 1004,
+  "latestVersion": "0.1.5",
+  "latestVersionCode": 1005,
   "releases": [
     {
       "version": "0.1.1",
@@ -57,6 +57,20 @@
       "zipBytes": 4561005,
       "certSha256": "d54e18092d883ead7ae60749503bf2f6b91bc5791179483050289671ecfadb43",
       "note": "Mapa de antepasados: fondo Natural Earth sin tiles externos, scroll inteligente a la ficha seleccionada y arreglo de lugares no resueltos"
+    },
+    {
+      "version": "0.1.5",
+      "versionCode": 1005,
+      "builtAt": "2026-12-16T21:57:18.044Z",
+      "commit": "547de03",
+      "branch": "main",
+      "dirty": true,
+      "apkName": "Linaje-v0.1.5-arm64.apk",
+      "apkBytes": 12065025,
+      "zipName": "Linaje-v0.1.5-arm64.zip",
+      "zipBytes": 4670355,
+      "certSha256": "d54e18092d883ead7ae60749503bf2f6b91bc5791179483050289671ecfadb43",
+      "note": "Corrige la ubicación por municipio en registros civiles, hospitales y direcciones, y reconoce Calpe e Ibiza"
     }
   ]
 }
