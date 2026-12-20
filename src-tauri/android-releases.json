@@ -1,6 +1,6 @@
 {
-  "latestVersion": "0.1.7",
-  "latestVersionCode": 1007,
+  "latestVersion": "0.1.8",
+  "latestVersionCode": 1008,
   "releases": [
     {
       "version": "0.1.1",
@@ -99,6 +99,20 @@
       "zipBytes": 4692518,
       "certSha256": "d54e18092d883ead7ae60749503bf2f6b91bc5791179483050289671ecfadb43",
       "note": "Corrige los nombres en el buscador cuando el identificador GEDCOM es largo"
+    },
+    {
+      "version": "0.1.8",
+      "versionCode": 1008,
+      "builtAt": "2026-12-20T22:38:58.050Z",
+      "commit": "7c2ec1a",
+      "branch": "main",
+      "dirty": true,
+      "apkName": "Linaje-v0.1.8-arm64.apk",
+      "apkBytes": 12441944,
+      "zipName": "Linaje-v0.1.8-arm64.zip",
+      "zipBytes": 4773790,
+      "certSha256": "d54e18092d883ead7ae60749503bf2f6b91bc5791179483050289671ecfadb43",
+      "note": "Abrir los enlaces de las fuentes en el navegador externo"
     }
   ]
 }
