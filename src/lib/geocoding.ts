@@ -7,7 +7,7 @@ export type GeoPoint = {
   approx?: boolean;
 };
 
-const STORAGE_KEY = 'linaje:geocode:v2';
+const STORAGE_KEY = 'linaje:geocode:v3';
 const MIN_REQUEST_INTERVAL_MS = 1100;
 
 const FACILITY_PREFIX = /^(?:columbario|fosa|nicho|pante[oó]n|sepultura|tumba|fila|n[uú]mero|n[º°]\.?|cementerio|hospital|cl[ií]nica|sanatorio|maternidad|registro\s+civil|juzgado|ayuntamiento|iglesia|parroquia|catedral|bas[ií]lica|ermita|capilla|convento|monasterio|calle|c\/|carrer|avenida|av\.|avda\.|plaza|pl\.|paseo|camino|carretera|partida|casa|domicilio|barrio|grupo|bloque|portal|piso)\b/i;
@@ -70,10 +70,13 @@ function ensureMunicipalitiesIndex() {
   municipalitiesIndexed = true;
   for (const [province, rows] of Object.entries(municipalities)) {
     for (const alias of aliases(province)) provinces.set(alias, province);
+    if (province === 'Illes Balears') provinces.set('islas baleares', province);
     for (const [name, lat, lng] of rows as [string, number, number][]) {
       const point = { lat, lng, province, label: name, approx: true };
       const names = aliases(name);
       if (name === 'Benissa') names.add('benisa');
+      if (name === 'Calp') names.add('calpe');
+      if (name === 'Eivissa') names.add('ibiza');
       for (const alias of names) {
         const matches = towns.get(alias) ?? [];
         matches.push(point);
@@ -106,7 +109,26 @@ function placeParts(place: string) {
   const parts = place.replace(/\s*\(([^()]+)\)(?=\s*(?:,|$))/g,
     (original, region: string) => provinces.has(normalizedName(region)) ? ', ' + region : original)
     .split(',').map(part => part.trim().replace(/\s+/g, ' ')).filter(Boolean);
-  while (parts.length > 2 && FACILITY_PREFIX.test(parts[0])) parts.shift();
+  // Some records put the municipality inside the venue, followed directly
+  // by its province. Keep it before removing addresses or facility names.
+  while (parts.length) {
+    const venue = parts[0].match(/^(?:registro civil|hospital|cementerio|reformatorio de adultos) de (.+)$/i);
+    if (venue && towns.has(normalizedName(venue[1]))) {
+      const next = normalizedName(parts[1] ?? '');
+      if (parts.length <= 3 && (provinces.has(next) || /^(espana|espanya|spain|esp)$/.test(next))) {
+        parts[0] = venue[1];
+        break;
+      }
+    }
+    if (parts.length <= 2) break;
+    if (/^\d+[a-z]?$/i.test(parts[1]) && parts.length >= 4) {
+      parts.splice(0, 2);
+    } else if (FACILITY_PREFIX.test(parts[0]) || /^(?:osario|residencia)\b/i.test(parts[0])) {
+      parts.shift();
+    } else {
+      break;
+    }
+  }
   return parts;
 }
 
