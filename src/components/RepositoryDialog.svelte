@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { GitFork, X } from '@lucide/svelte';
+  import GitFork from '@lucide/svelte/icons/git-fork';
+  import X from '@lucide/svelte/icons/x';
   import { onMount, untrack } from 'svelte';
   import { credentialAccount, readToken } from '../lib/credentials';
   import { listBranches, validRepositoryName } from '../lib/github';

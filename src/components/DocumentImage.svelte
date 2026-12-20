@@ -1,6 +1,7 @@
 <script lang="ts">
   import { flushSync, onMount } from 'svelte';
-  import { Minus, Plus } from '@lucide/svelte';
+  import Minus from '@lucide/svelte/icons/minus';
+  import Plus from '@lucide/svelte/icons/plus';
 
   let { src, alt, onerror }: { src: string; alt: string; onerror: () => void } = $props();
 

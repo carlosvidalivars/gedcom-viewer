@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { ArrowDownToLine, ExternalLink, X } from '@lucide/svelte';
+  import ArrowDownToLine from '@lucide/svelte/icons/arrow-down-to-line';
+  import ExternalLink from '@lucide/svelte/icons/external-link';
+  import X from '@lucide/svelte/icons/x';
   import DocumentImage from './DocumentImage.svelte';
   import { externalMedia, fetchMedia, isImage, mediaType } from '../lib/github';
   import type { RepositoryContext } from '../lib/github';
