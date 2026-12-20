@@ -901,7 +901,7 @@
                       </span>
                     {/if}
                   </span>
-                  <small>{person.id}</small>
+                  <small title={person.id}>{person.id}</small>
                 </button>
               {:else}
                 <div class="search-empty">

@@ -1,6 +1,6 @@
 {
-  "latestVersion": "0.1.5",
-  "latestVersionCode": 1005,
+  "latestVersion": "0.1.7",
+  "latestVersionCode": 1007,
   "releases": [
     {
       "version": "0.1.1",
@@ -71,6 +71,34 @@
       "zipBytes": 4670355,
       "certSha256": "d54e18092d883ead7ae60749503bf2f6b91bc5791179483050289671ecfadb43",
       "note": "Corrige la ubicación por municipio en registros civiles, hospitales y direcciones, y reconoce Calpe e Ibiza"
+    },
+    {
+      "version": "0.1.6",
+      "versionCode": 1006,
+      "builtAt": "2026-12-20T16:39:22.350Z",
+      "commit": "5a570d9",
+      "branch": "feat/deep-optimization-audit",
+      "dirty": true,
+      "apkName": "Linaje-v0.1.6-arm64.apk",
+      "apkBytes": 12085505,
+      "zipName": "Linaje-v0.1.6-arm64.zip",
+      "zipBytes": 4691817,
+      "certSha256": "d54e18092d883ead7ae60749503bf2f6b91bc5791179483050289671ecfadb43",
+      "note": "Optimizaciones motor/render, panel de análisis, buscador multicampo, rutas migratorias y línea temporal animada"
+    },
+    {
+      "version": "0.1.7",
+      "versionCode": 1007,
+      "builtAt": "2026-12-20T17:42:15.839Z",
+      "commit": "5a570d9",
+      "branch": "feat/deep-optimization-audit",
+      "dirty": true,
+      "apkName": "Linaje-v0.1.7-arm64.apk",
+      "apkBytes": 12085505,
+      "zipName": "Linaje-v0.1.7-arm64.zip",
+      "zipBytes": 4692518,
+      "certSha256": "d54e18092d883ead7ae60749503bf2f6b91bc5791179483050289671ecfadb43",
+      "note": "Corrige los nombres en el buscador cuando el identificador GEDCOM es largo"
     }
   ]
 }
