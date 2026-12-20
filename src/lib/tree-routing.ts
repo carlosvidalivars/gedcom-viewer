@@ -15,7 +15,7 @@ export type MarriageCaption = { lines: string[]; width: number; height: number }
 export type MarriageLabel = Bounds & { lines: string[]; attached?: boolean; stemFrom?: number };
 
 export type Connector = {
-  members: string[]; paths: Point[][]; dashedPaths: Point[][]; junction: Point; bounds: Bounds;
+  members: string[]; memberSet: Set<string>; paths: Point[][]; dashedPaths: Point[][]; junction: Point; bounds: Bounds;
   married: boolean; joined: boolean; bridge?: Bridge; marriageLabel?: MarriageLabel;
 };
 
@@ -260,10 +260,19 @@ function findRiserX(nodesByRow: Map<number, TreeNode[]>, cardWidth: number, colu
 
 function isClearX(nodesByRow: Map<number, TreeNode[]>, cardWidth: number, x: number, toRow: number, fromRow: number) {
   const halfW = cardWidth / 2 + 6;
+  const minX = x - halfW;
+  const maxX = x + halfW;
   for (let g = toRow; g <= fromRow; g++) {
-    for (const node of nodesByRow.get(g) ?? []) {
-      if (x > node.x - halfW && x < node.x + halfW) return false;
+    const row = nodesByRow.get(g);
+    if (!row?.length) continue;
+    let low = 0;
+    let high = row.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      if (row[mid].x <= minX) low = mid + 1;
+      else high = mid;
     }
+    if (low < row.length && row[low].x < maxX) return false;
   }
   return true;
 }
@@ -325,7 +334,7 @@ function separateCrossings(connectors: Connector[]) {
         const vertical = entries[index];
         if (vertical.top + clearance >= a.y || vertical.bottom - clearance <= a.y ||
           Math.abs(vertical.x - family.junction.x) <= clearance ||
-          family.members.some(id => vertical.family.members.includes(id))) continue;
+          family.members.some(id => vertical.family.memberSet.has(id))) continue;
         const points = junctions.get(a.y)!;
         let first = 0;
         let last = points.length;
@@ -406,6 +415,7 @@ export function routeUnions(layout: Layout, cardWidth: number, cardHeight: numbe
     group.push(node);
     nodesByRow.set(node.generation, group);
   }
+  for (const group of nodesByRow.values()) group.sort((a, b) => a.x - b.x);
 
   const corridors = new Map<number, Corridor>();
   function corridorAt(row: number) {
@@ -638,7 +648,8 @@ export function routeUnions(layout: Layout, cardWidth: number, cardHeight: numbe
       bounds.right = Math.max(bounds.right, p.x);
       bounds.bottom = Math.max(bounds.bottom, p.y);
     }
-    return { members: [...adults, ...children].map(port => port.node.key), paths, dashedPaths,
+    const members = [...adults, ...children].map(port => port.node.key);
+    return { members, memberSet: new Set(members), paths, dashedPaths,
       junction: { x, y }, bounds, married: union.married && adults.length > 1, joined, bridge, marriageLabel };
   });
   separateCrossings(connectors);

@@ -20,6 +20,7 @@ async function run(request: Request) {
     case 'details': return JSON.parse(tree.details(request.id));
     case 'kinship': return JSON.parse(tree.kinship(request.from, request.to));
     case 'ancestorLocations': return JSON.parse(tree.ancestor_locations(request.id));
+    case 'insights': return JSON.parse(tree.insights(request.id));
   }
 }
 

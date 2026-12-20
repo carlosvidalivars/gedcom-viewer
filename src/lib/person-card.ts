@@ -91,8 +91,19 @@ function text(value: string, x: number, y: number, font: TextStyle, color = ink)
   return label;
 }
 
+const measureCache = new WeakMap<TextStyle, Map<string, number>>();
 function measure(value: string, font: TextStyle) {
-  return CanvasTextMetrics.measureText(value, font).width;
+  let cache = measureCache.get(font);
+  if (!cache) {
+    cache = new Map();
+    measureCache.set(font, cache);
+  }
+  const hit = cache.get(value);
+  if (hit !== undefined) return hit;
+  const width = CanvasTextMetrics.measureText(value, font).width;
+  if (cache.size > 4000) cache.clear();
+  cache.set(value, width);
+  return width;
 }
 
 function splitAtWidth(value: string, width: number, font: TextStyle, suffix = '') {
@@ -429,29 +440,31 @@ function drawStory(card: Container, shape: Graphics, node: TreeNode, color: numb
 }
 
 export function drawPersonCard(node: TreeNode, options: {
-  active: boolean; root: boolean; level: CardLevel; compactDetails: boolean;
+  active: boolean; root: boolean; onPath?: boolean; level: CardLevel; compactDetails: boolean;
   branchControls: boolean; portrait?: Texture; collapsed: Readonly<Partial<Record<Direction, string[]>>>;
   outlineWidth?: number;
 }) {
-  const { active, root, level, branchControls, portrait, collapsed,
+  const { active, root, onPath = false, level, branchControls, portrait, collapsed,
     outlineWidth = cardOutlineBaseWidth } = options;
   const documented = !node.uncertain;
   const nameWithNicknames = displayName(node);
   const alternate = node.alternateNames?.join(' · ') ?? '';
   const card = new Container({ x: node.x, y: node.y });
   const palette = generationColors(node.generation);
-  const frameColor = active ? accent : root ? 0x14685c : palette.border;
-  const outline = active ? Math.max(outlineWidth * 1.45, 1.8) : outlineWidth;
+  const pathAccent = 0xc27b26;
+  const frameColor = active ? accent : onPath ? pathAccent : root ? 0x14685c : palette.border;
+  const outline = active ? Math.max(outlineWidth * 1.45, 1.8) : onPath ? Math.max(outlineWidth * 1.35, 1.7) : outlineWidth;
   const shape = new Graphics();
   const left = -cardW / 2;
   const top = -cardH / 2;
 
   shape.roundRect(left + 2, top + 4, cardW, cardH, 12)
     .fill({ color: 0x163e35, alpha: documented ? 0.08 : 0.065 });
-  if (active) {
+  if (active || onPath) {
+    const halo = active ? accent : pathAccent;
     shape.roundRect(left - 4, top - 4, cardW + 8, cardH + 8, 16)
-      .fill({ color: accent, alpha: 0.13 })
-      .stroke({ width: 1, color: accent, alpha: 0.55 });
+      .fill({ color: halo, alpha: active ? 0.13 : 0.11 })
+      .stroke({ width: 1, color: halo, alpha: 0.58 });
   }
   shape.roundRect(left, top, cardW, cardH, 12)
     .fill(documented ? palette.fill : 0xfffaf4);

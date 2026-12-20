@@ -2,6 +2,7 @@ export type Mode = 'relatives' | 'ancestors' | 'descendants';
 export type Direction = 'up' | 'down';
 export type Branches = Record<string, Partial<Record<Direction, string[]>>>;
 export type PersonLabel = { id: string; name: string; nicknames?: string[]; alternateNames?: string[] };
+export type SearchResult = PersonLabel & { birth?: string; death?: string; birthPlace?: string };
 export type TreeNode = PersonLabel & {
   key: string;
   sex: string; birth: string; birthPlace: string; death: string; deathPlace: string; occupation: string;
@@ -31,7 +32,7 @@ export type Details = PersonLabel & Evidence & {
   events: Event[];
   families: (Evidence & { id: string; role: 'child' | 'adult'; adults: PersonLabel[]; children: PersonLabel[]; events: Event[] })[];
 };
-export type Kinship = (PersonLabel & { relation: string })[];
+export type Kinship = (PersonLabel & { sex?: string; relation: string })[];
 export type AncestorEventPlace = { kind: string; date: string; place: string; lat?: number; lng?: number };
 export type AncestorLocation = PersonLabel & {
   sex: string;
@@ -44,15 +45,90 @@ export type AncestorLocations = {
   root: PersonLabel;
   totalAncestors: number;
   people: AncestorLocation[];
+  links?: [string, string][];
+};
+
+export type InsightsSummary = {
+  people: number;
+  families: number;
+  male: number;
+  female: number;
+  unknownSex: number;
+  withBirthDate: number;
+  withDeathDate: number;
+  withPlaces: number;
+  withSources: number;
+  withNotes: number;
+  withPortraits: number;
+  earliestYear: number | null;
+  latestYear: number | null;
+  averageLifespan: number | null;
+  lifespanSample: number;
+  maxAncestorGeneration: number;
+  uniqueAncestors: number;
+  ancestorSlotsFilled: number;
+  pedigreeCollapsePct: number;
+  descendantCount: number;
+  connectedComponentSize: number;
+  disconnectedCount: number;
+};
+
+export type PersonHighlight = { person: PersonLabel; detail: string; year?: number };
+export type FamilyHighlight = { id: string; adults: PersonLabel[]; childrenCount: number };
+export type InsightsRecords = {
+  earliestPerson?: PersonHighlight;
+  longestLived?: PersonHighlight;
+  largestFamily?: FamilyHighlight;
+  mostDocumented?: PersonHighlight;
+};
+export type CenturyBucket = { label: string; startYear: number; count: number };
+export type RankedGroup = { label: string; count: number; people: PersonLabel[] };
+export type GenerationCoverage = { generation: number; known: number; possible: number; unique: number };
+export type BrickWall = {
+  person: PersonLabel;
+  sex: string;
+  generation: number;
+  birth: string;
+  birthPlace: string;
+  missingParents: number;
+};
+export type TimelineItem = {
+  year: number;
+  month: number;
+  day: number;
+  kind: string;
+  date: string;
+  place: string;
+  person: PersonLabel;
+  inLineage: boolean;
+};
+export type QualityIssue = {
+  severity: 'error' | 'warning' | 'info';
+  code: string;
+  message: string;
+  people: PersonLabel[];
+};
+export type TreeInsights = {
+  root: PersonLabel;
+  summary: InsightsSummary;
+  records: InsightsRecords;
+  centuries: CenturyBucket[];
+  surnames: RankedGroup[];
+  places: RankedGroup[];
+  completeness: GenerationCoverage[];
+  brickWalls: BrickWall[];
+  timeline: TimelineItem[];
+  issues: QualityIssue[];
 };
 
 export interface Operations {
   load: { input: { bytes: ArrayBuffer }; output: Stats };
   layout: { input: { id: string; mode: Mode; depth: number; collapsed: Branches; showSiblings: boolean }; output: Layout };
-  search: { input: { query: string }; output: PersonLabel[] };
+  search: { input: { query: string }; output: SearchResult[] };
   details: { input: { id: string }; output: Details };
   kinship: { input: { from: string; to: string }; output: Kinship };
   ancestorLocations: { input: { id: string }; output: AncestorLocations };
+  insights: { input: { id: string }; output: TreeInsights };
 }
 export type Request = { [K in keyof Operations]: { seq: number; type: K } & Operations[K]['input'] }[keyof Operations];
 export type Reply = { seq: number; value: unknown } | { seq: number; error: string };

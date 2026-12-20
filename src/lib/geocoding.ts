@@ -46,6 +46,7 @@ function saveStorage() {
       if (value) serialized[key] = value;
     }
     localStorage.setItem(STORAGE_KEY, JSON.stringify(serialized));
+    if (STORAGE_KEY !== 'linaje:geocode:v2') localStorage.removeItem('linaje:geocode:v2');
   } catch {
     // Ignore storage errors
   }
@@ -58,21 +59,26 @@ function normalizedName(value: string) {
 type Municipality = GeoPoint & { province: string };
 const towns = new Map<string, Municipality[]>();
 const provinces = new Map<string, string>();
+let municipalitiesIndexed = false;
 
 function aliases(name: string) {
   return new Set([name, ...name.split('/')].map(normalizedName));
 }
 
-for (const [province, rows] of Object.entries(municipalities)) {
-  for (const alias of aliases(province)) provinces.set(alias, province);
-  for (const [name, lat, lng] of rows as [string, number, number][]) {
-    const point = { lat, lng, province, label: name, approx: true };
-    const names = aliases(name);
-    if (name === 'Benissa') names.add('benisa');
-    for (const alias of names) {
-      const matches = towns.get(alias) ?? [];
-      matches.push(point);
-      towns.set(alias, matches);
+function ensureMunicipalitiesIndex() {
+  if (municipalitiesIndexed) return;
+  municipalitiesIndexed = true;
+  for (const [province, rows] of Object.entries(municipalities)) {
+    for (const alias of aliases(province)) provinces.set(alias, province);
+    for (const [name, lat, lng] of rows as [string, number, number][]) {
+      const point = { lat, lng, province, label: name, approx: true };
+      const names = aliases(name);
+      if (name === 'Benissa') names.add('benisa');
+      for (const alias of names) {
+        const matches = towns.get(alias) ?? [];
+        matches.push(point);
+        towns.set(alias, matches);
+      }
     }
   }
 }
@@ -96,6 +102,7 @@ function spanishTown(parts: string[]): GeoPoint | undefined {
 }
 
 function placeParts(place: string) {
+  ensureMunicipalitiesIndex();
   const parts = place.replace(/\s*\(([^()]+)\)(?=\s*(?:,|$))/g,
     (original, region: string) => provinces.has(normalizedName(region)) ? ', ' + region : original)
     .split(',').map(part => part.trim().replace(/\s+/g, ' ')).filter(Boolean);
@@ -166,12 +173,15 @@ async function queryNominatim(query: string, signal?: AbortSignal): Promise<GeoP
 }
 
 export async function geocodePlace(place: string, signal?: AbortSignal): Promise<GeoPoint | null> {
-  const cached = getCachedPlace(place);
+  loadStorage();
+  const parts = placeParts(place);
+  const query = parts.join(', ');
+  const key = normalizeKey(query);
+  const cached = spanishTown(parts) ?? memoryCache.get(key);
   if (cached !== undefined) return cached;
-  const query = placeParts(place).join(', ');
   if (!query) return null;
   const found = await queryNominatim(query, signal);
-  memoryCache.set(normalizeKey(query), found);
+  memoryCache.set(key, found);
   if (found) saveStorage();
   return found;
 }

@@ -59,8 +59,19 @@ function makeText(value: string, font: TextStyle, color: number) {
   return label;
 }
 
+const measureCache = new WeakMap<TextStyle, Map<string, number>>();
 function measure(value: string, font: TextStyle) {
-  return CanvasTextMetrics.measureText(value, font).width;
+  let cache = measureCache.get(font);
+  if (!cache) {
+    cache = new Map();
+    measureCache.set(font, cache);
+  }
+  const hit = cache.get(value);
+  if (hit !== undefined) return hit;
+  const width = CanvasTextMetrics.measureText(value, font).width;
+  if (cache.size > 4000) cache.clear();
+  cache.set(value, width);
+  return width;
 }
 
 function ringThickness(level: number) {
@@ -382,7 +393,7 @@ export function drawOverviewFan(
   x: number,
   y: number,
   scale: number,
-  layouts: WeakMap<TreeNode, NameLayout>,
+  layouts: WeakMap<FanWedge, NameLayout>,
 ) {
   context.save();
   context.globalAlpha = 1;
@@ -411,11 +422,11 @@ export function drawOverviewFan(
     const radial = w.rOuter - w.rInner;
     const arc = (w.rInner + radial * 0.34) * (w.endAngle - w.startAngle);
     const across = arc >= radial * 0.85;
-    let layout = layouts.get(w.node);
+    let layout = layouts.get(w);
     if (!layout) {
       layout = fitName(w.node.name, across ? arc * 0.92 : radial - 10, across ? radial - 12 : arc * 0.92,
         40, value => context.measureText(value).width);
-      layouts.set(w.node, layout);
+      layouts.set(w, layout);
     }
     const rotation = across ? w.midAngle + Math.PI / 2 : w.midAngle + (w.midAngle < -Math.PI / 2 ? Math.PI : 0);
     paintName(context, layout, x + w.centroid.x * scale, y + w.centroid.y * scale, scale, '#173832', rotation);
@@ -440,7 +451,8 @@ export function hitHybridFan(fan: HybridFan, worldX: number, worldY: number): Tr
   if (dy > 0) return undefined;
   const r = Math.hypot(dx, dy);
   if (r < fan.innerRadius || r > fan.outerRadius) return undefined;
-  const angle = Math.atan2(dy, dx);
+  let angle = Math.atan2(dy, dx);
+  if (angle > 0) angle = -Math.PI;
   for (const w of fan.wedges) {
     if (r >= w.rInner && r <= w.rOuter && angle >= w.startAngle && angle <= w.endAngle) {
       return w.node;

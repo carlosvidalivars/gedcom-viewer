@@ -25,6 +25,38 @@ export function life(birth: string, death: string) {
   return [birth ? year(birth) : '¿?', death ? year(death) : ''].filter(Boolean).join(' – ');
 }
 
+const gedcomMonthIndex: Record<string, number> = {
+  JAN: 1, FEB: 2, MAR: 3, APR: 4, MAY: 5, JUN: 6,
+  JUL: 7, AUG: 8, SEP: 9, OCT: 10, NOV: 11, DEC: 12,
+};
+
+function parseYearMonthDay(raw: string): { year: number; month: number; day: number; approx: boolean } | undefined {
+  if (!raw || /@#D|\d\/\d/.test(raw)) return undefined;
+  const upper = raw.trim().toUpperCase();
+  const approx = /^(?:ABT|CAL|EST|BEF|AFT|BET|FROM)\b/.test(upper);
+  const cleaned = upper.replace(/^(?:ABT|CAL|EST|BEF|AFT)\s+/, '');
+  const single = cleaned.match(/^(?:(\d{1,2})\s+)?(?:([A-Z]{3})\s+)?(\d{3,4})$/);
+  if (!single) return undefined;
+  const year = Number(single[3]);
+  const month = single[2] ? (gedcomMonthIndex[single[2]] ?? 0) : 0;
+  const day = single[1] ? Number(single[1]) : 0;
+  if (!Number.isFinite(year) || year <= 0) return undefined;
+  return { year, month, day, approx };
+}
+
+export function lifespanAge(birth: string, death: string): string {
+  const b = parseYearMonthDay(birth);
+  const d = parseYearMonthDay(death);
+  if (!b || !d) return '';
+  let years = d.year - b.year;
+  if (b.month && d.month && (d.month < b.month || (d.month === b.month && b.day && d.day && d.day < b.day))) {
+    years--;
+  }
+  if (years < 0 || years > 125) return '';
+  const prefix = b.approx || d.approx || !b.month || !d.month ? '≈ ' : '';
+  return `${prefix}${years} ${years === 1 ? 'año' : 'años'}`;
+}
+
 const gedcomDateWords: Record<string, string> = {
   JAN: 'ene', FEB: 'feb', MAR: 'mar', APR: 'abr', MAY: 'may', JUN: 'jun',
   JUL: 'jul', AUG: 'ago', SEP: 'sep', OCT: 'oct', NOV: 'nov', DEC: 'dic',

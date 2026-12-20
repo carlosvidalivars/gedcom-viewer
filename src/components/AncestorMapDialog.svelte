@@ -3,7 +3,13 @@
   import L from 'leaflet';
   import 'leaflet/dist/leaflet.css';
   import { mapBackground } from '../lib/map-background';
-  import { AlertCircle, ChevronRight, LoaderCircle, MapPin, Maximize, X } from '@lucide/svelte';
+  import AlertCircle from '@lucide/svelte/icons/circle-exclamation-point';
+  import ChevronRight from '@lucide/svelte/icons/chevron-right';
+  import LoaderCircle from '@lucide/svelte/icons/loader-circle';
+  import MapPin from '@lucide/svelte/icons/map-pin';
+  import Maximize from '@lucide/svelte/icons/maximize';
+  import Route from '@lucide/svelte/icons/route';
+  import X from '@lucide/svelte/icons/x';
   import { cardDate, displayName, eventNames, life } from '../lib/format';
   import { geocodePlace, getCachedPlace } from '../lib/geocoding';
   import type { GeoPoint } from '../lib/geocoding';
@@ -46,9 +52,11 @@
   let basic = $state(false);
   let background: ReturnType<typeof mapBackground> | undefined;
   let markerLayer: L.LayerGroup | undefined;
+  let routeLayer: L.LayerGroup | undefined;
   let markers = new Map<string, L.Marker>();
 
   let filter = $state<Filter>('primary');
+  let showRoutes = $state(false);
   let resolved = $state<Record<string, GeoPoint>>({});
   let unresolved = $state<string[]>([]);
   let geocoding = $state(false);
@@ -167,12 +175,16 @@
         || a.person.name.localeCompare(b.person.name, 'es'),
       );
 
-      const uniquePeople = new Set(group.entries.map(entry => entry.person.id));
-      const uniqueAncestors = new Set(
-        group.entries.filter(entry => entry.person.generation > 0).map(entry => entry.person.id),
-      );
-      const hasCentral = group.entries.some(entry => entry.person.generation === 0);
-      const minGeneration = Math.min(...group.entries.map(entry => entry.person.generation));
+      const uniquePeople = new Set<string>();
+      const uniqueAncestors = new Set<string>();
+      let hasCentral = false;
+      let minGeneration = Infinity;
+      for (const entry of group.entries) {
+        uniquePeople.add(entry.person.id);
+        if (entry.person.generation > 0) uniqueAncestors.add(entry.person.id);
+        if (entry.person.generation === 0) hasCentral = true;
+        if (entry.person.generation < minGeneration) minGeneration = entry.person.generation;
+      }
 
       list.push({
         key,
@@ -291,6 +303,7 @@
     background = mapBackground(instance, active => { basic = active; });
     instance.attributionControl.addAttribution('<a href="https://municipedia.com/datos-abiertos/">Municipedia</a>');
 
+    routeLayer = L.layerGroup().addTo(instance);
     markerLayer = L.layerGroup().addTo(instance);
     map = instance;
 
@@ -306,6 +319,7 @@
       instance.remove();
       map = undefined;
       markerLayer = undefined;
+      routeLayer = undefined;
       markers.clear();
       if (element.open) element.close();
     };
@@ -343,22 +357,74 @@
     map.flyTo([cluster.lat, cluster.lng], Math.min(targetZoom, 12, map.getMaxZoom()), { duration: 0.45 });
   }
 
-  // Sync markers whenever clusters or activeClusterKey change
+  const migrationRoutes = $derived.by(() => {
+    if (!data?.links?.length) return [];
+    // Resolve one representative coordinate per ancestor for the active filter.
+    const pointByPerson = new Map<string, { person: AncestorLocation; lat: number; lng: number; place: string }>();
+    for (const { person, event } of filteredPairs) {
+      if (pointByPerson.has(person.id)) continue;
+      const lat = event.lat ?? resolved[event.place]?.lat;
+      const lng = event.lng ?? resolved[event.place]?.lng;
+      if (lat === undefined || lng === undefined) continue;
+      pointByPerson.set(person.id, { person, lat, lng, place: event.place });
+    }
+    const routes: {
+      from: { person: AncestorLocation; lat: number; lng: number; place: string };
+      to: { person: AncestorLocation; lat: number; lng: number; place: string };
+      generation: number;
+    }[] = [];
+    const seen = new Set<string>();
+    for (const [parentId, childId] of data.links) {
+      const from = pointByPerson.get(parentId);
+      const to = pointByPerson.get(childId);
+      if (!from || !to) continue;
+      // Skip same-town parent/child pairs (~1km threshold).
+      if (Math.hypot(from.lat - to.lat, from.lng - to.lng) < 0.01) continue;
+      const edgeKey = `${parentId}->${childId}`;
+      if (seen.has(edgeKey)) continue;
+      seen.add(edgeKey);
+      routes.push({ from, to, generation: from.person.generation });
+    }
+    return routes;
+  });
+
+  function curvedArc(a: [number, number], b: [number, number]): [number, number][] {
+    const midLat = (a[0] + b[0]) / 2;
+    const midLng = (a[1] + b[1]) / 2;
+    const dLat = b[0] - a[0];
+    const dLng = b[1] - a[1];
+    const dist = Math.hypot(dLat, dLng);
+    const bend = Math.min(dist * 0.18, 2.2);
+    const ctrlLat = midLat + (-dLng / (dist || 1)) * bend;
+    const ctrlLng = midLng + (dLat / (dist || 1)) * bend;
+    const steps = 16;
+    const pts: [number, number][] = [];
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      const u = 1 - t;
+      pts.push([
+        u * u * a[0] + 2 * u * t * ctrlLat + t * t * b[0],
+        u * u * a[1] + 2 * u * t * ctrlLng + t * t * b[1],
+      ]);
+    }
+    return pts;
+  }
+
+  const routeColors = ['#a34342', '#14685c', '#987037', '#546986', '#74617a', '#9c5e40'];
+
+  // Rebuild markers only when cluster data changes (never on mere selection changes).
   $effect(() => {
     const currentClusters = clusters;
-    const currentActive = activeClusterKey;
     if (!map || !markerLayer) return;
 
     markerLayer.clearLayers();
     markers.clear();
 
     for (const cluster of currentClusters) {
-      const isSelected = cluster.key === currentActive;
       const size = cluster.peopleCount >= 10 ? 34 : cluster.peopleCount > 1 ? 30 : 26;
       const classes = [
         'linaje-pin',
         cluster.hasCentral ? 'is-central' : '',
-        isSelected ? 'is-selected' : '',
       ].filter(Boolean).join(' ');
 
       const icon = L.divIcon({
@@ -382,6 +448,41 @@
     if (currentClusters.length && !hasFitted) {
       hasFitted = true;
       fitAll();
+    }
+  });
+
+  // Update selection highlight in place without destroying Leaflet markers.
+  $effect(() => {
+    const currentActive = activeClusterKey;
+    void clusters;
+    for (const [key, marker] of markers) {
+      const pin = marker.getElement()?.querySelector('.linaje-pin');
+      if (pin) pin.classList.toggle('is-selected', key === currentActive);
+      marker.setZIndexOffset(key === currentActive ? 1000 : 0);
+    }
+  });
+
+  // Render optional generational migration arcs.
+  $effect(() => {
+    const enabled = showRoutes;
+    const routes = migrationRoutes;
+    if (!map || !routeLayer) return;
+    routeLayer.clearLayers();
+    if (!enabled || !routes.length) return;
+    for (const route of routes) {
+      const color = routeColors[(route.generation - 1) % routeColors.length] ?? '#14685c';
+      const arc = curvedArc([route.from.lat, route.from.lng], [route.to.lat, route.to.lng]);
+      L.polyline(arc, {
+        color,
+        weight: 2.2,
+        opacity: 0.68,
+        dashArray: route.generation > 3 ? '5 4' : undefined,
+      })
+        .bindTooltip(
+          `${displayName(route.from.person)} (${route.from.place}) → ${displayName(route.to.person)} (${route.to.place})`,
+          { sticky: true },
+        )
+        .addTo(routeLayer);
     }
   });
 
@@ -410,17 +511,31 @@
           {/if}
         </div>
       </div>
-      <div class="map-filters" role="group" aria-label="Filtrar ubicaciones por evento">
-        {#each filters as item (item.value)}
+      <div class="map-controls-group">
+        <div class="map-filters" role="group" aria-label="Filtrar ubicaciones por evento">
+          {#each filters as item (item.value)}
+            <button
+              type="button"
+              class:active={filter === item.value}
+              aria-pressed={filter === item.value}
+              onclick={() => { filter = item.value; hasFitted = false; activeClusterKey = null; }}
+            >
+              {item.label}
+            </button>
+          {/each}
+        </div>
+        {#if migrationRoutes.length > 0}
           <button
             type="button"
-            class:active={filter === item.value}
-            aria-pressed={filter === item.value}
-            onclick={() => { filter = item.value; hasFitted = false; activeClusterKey = null; }}
+            class="route-toggle"
+            class:active={showRoutes}
+            aria-pressed={showRoutes}
+            title="Mostrar trayectorias migratorias entre generaciones"
+            onclick={() => { showRoutes = !showRoutes; }}
           >
-            {item.label}
+            <Route size={14} /> Rutas ({migrationRoutes.length})
           </button>
-        {/each}
+        {/if}
       </div>
     </div>
     <button class="icon-button" type="button" aria-label="Cerrar mapa" onclick={() => dialog.close()}>
@@ -624,6 +739,32 @@
     overflow-wrap: anywhere;
   }
 
+  .map-controls-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 7px;
+    max-width: 100%;
+  }
+  .route-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-height: 36px;
+    padding: 0 10px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--white);
+    font-size: 12px;
+    font-weight: 740;
+    color: var(--color-ink);
+  }
+  .route-toggle:hover { background: var(--hover-warm); }
+  .route-toggle.active {
+    background: var(--accent-soft);
+    border-color: var(--accent-border);
+    color: var(--accent-ink);
+  }
   .map-filters {
     display: inline-flex;
     align-items: center;
@@ -975,7 +1116,33 @@
     .map-title-row {
       padding-right: 36px;
     }
-    .map-filters {
+    .map-controls-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 7px;
+    max-width: 100%;
+  }
+  .route-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-height: 36px;
+    padding: 0 10px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--white);
+    font-size: 12px;
+    font-weight: 740;
+    color: var(--color-ink);
+  }
+  .route-toggle:hover { background: var(--hover-warm); }
+  .route-toggle.active {
+    background: var(--accent-soft);
+    border-color: var(--accent-border);
+    color: var(--accent-ink);
+  }
+  .map-filters {
       max-width: 100%;
       overflow-x: auto;
     }

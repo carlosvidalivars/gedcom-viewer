@@ -1,38 +1,59 @@
 import L from 'leaflet';
-import raw from './natural-earth.json?raw';
+
+type NaturalEarthData = {
+  land: L.LatLngTuple[][][];
+  cities: [number, number, string, number][];
+};
+
+let cachedNaturalEarth: Promise<NaturalEarthData> | undefined;
+function loadNaturalEarth(): Promise<NaturalEarthData> {
+  if (!cachedNaturalEarth) {
+    cachedNaturalEarth = import('./natural-earth.json?raw').then(
+      mod => JSON.parse(mod.default) as NaturalEarthData,
+    );
+  }
+  return cachedNaturalEarth;
+}
 
 // Public-domain Natural Earth polygons (110m Admin 0) and cities (50m
 // Populated Places Simple), in Leaflet latitude/longitude order.
+// Loaded lazily only when OpenStreetMap tiles are unavailable.
 function basicMap(map: L.Map) {
-  const { land, cities } = JSON.parse(raw) as {
-    land: L.LatLngTuple[][][];
-    cities: [number, number, string, number][];
-  };
-  const layer = L.layerGroup([], { attribution: 'Natural Earth' }).addTo(map);
-  L.polygon(land, {
-    color: '#91aa98', weight: 1, fillColor: '#f5f2e7', fillOpacity: 1, interactive: false,
-  }).addTo(layer);
-  const labels = L.layerGroup().addTo(layer);
-  function labelCities() {
-    labels.clearLayers();
-    const bounds = map.getBounds();
-    const taken: L.Point[] = [];
-    for (const [lat, lng, name, minZoom] of cities) {
-      if (minZoom > map.getZoom() || !bounds.contains([lat, lng])) continue;
-      const point = map.latLngToContainerPoint([lat, lng]);
-      if (taken.some(p => Math.abs(p.x - point.x) < 100 && Math.abs(p.y - point.y) < 24)) continue;
-      taken.push(point);
-      const text = document.createElement('span');
-      text.textContent = name;
-      const icon = L.divIcon({ className: 'map-city', html: text, iconSize: [100, 20] });
-      L.marker([lat, lng], { icon, pane: 'overlayPane', interactive: false, keyboard: false }).addTo(labels);
-    }
-  }
-  labelCities();
-  map.on('moveend', labelCities);
+  let active = true;
+  let layer: L.LayerGroup | undefined;
+  let onMoveEnd: (() => void) | undefined;
+
+  void loadNaturalEarth().then(({ land, cities }) => {
+    if (!active) return;
+    layer = L.layerGroup([], { attribution: 'Natural Earth' }).addTo(map);
+    L.polygon(land, {
+      color: '#91aa98', weight: 1, fillColor: '#f5f2e7', fillOpacity: 1, interactive: false,
+    }).addTo(layer);
+    const labels = L.layerGroup().addTo(layer);
+    onMoveEnd = () => {
+      labels.clearLayers();
+      const bounds = map.getBounds();
+      const zoom = map.getZoom();
+      const taken: L.Point[] = [];
+      for (const [lat, lng, name, minZoom] of cities) {
+        if (minZoom > zoom || !bounds.contains([lat, lng])) continue;
+        const point = map.latLngToContainerPoint([lat, lng]);
+        if (taken.some(p => Math.abs(p.x - point.x) < 100 && Math.abs(p.y - point.y) < 24)) continue;
+        taken.push(point);
+        const text = document.createElement('span');
+        text.textContent = name;
+        const icon = L.divIcon({ className: 'map-city', html: text, iconSize: [100, 20] });
+        L.marker([lat, lng], { icon, pane: 'overlayPane', interactive: false, keyboard: false }).addTo(labels);
+      }
+    };
+    onMoveEnd();
+    map.on('moveend', onMoveEnd);
+  }).catch(() => {});
+
   return () => {
-    map.off('moveend', labelCities);
-    layer.remove();
+    active = false;
+    if (onMoveEnd) map.off('moveend', onMoveEnd);
+    layer?.remove();
   };
 }
 
