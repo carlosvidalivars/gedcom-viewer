@@ -20,14 +20,18 @@ pub(super) fn positions(
     let mut groups = Groups::new(generations.len());
     let mut paths = Groups::new(generations.len());
     let mut partners = vec![Vec::new(); generations.len()];
+    let mut by_gen: Vec<(i32, usize)> = Vec::with_capacity(4);
     for family in unions
         .iter()
         .filter(|family| family.married)
         .chain(unions.iter().filter(|family| !family.married))
     {
-        let mut by_generation = HashMap::new();
+        by_gen.clear();
         for &adult in &family.adults {
-            if let Some(first) = by_generation.insert(generations[adult], adult) {
+            let generation = generations[adult];
+            if let Some((_, first_slot)) = by_gen.iter_mut().find(|(g, _)| *g == generation) {
+                let first = *first_slot;
+                *first_slot = adult;
                 groups.join(first, adult);
                 // Reserve adjacent slots for marriages first, then by distance to the focus.
                 // A person can have at most two adjacent partners in a single row.
@@ -39,6 +43,8 @@ pub(super) fn positions(
                     partners[first].push(adult);
                     partners[adult].push(first);
                 }
+            } else {
+                by_gen.push((generation, adult));
             }
         }
     }
@@ -52,18 +58,24 @@ pub(super) fn positions(
         .collect();
     let mut sibling_rank = vec![0; generations.len()];
     for family in unions {
-        let mut by_generation = HashMap::new();
+        by_gen.clear();
         for (rank, &child) in family.children.iter().enumerate() {
             let generation = generations[child];
             if !available[child] {
                 // Do not group siblings across one who already has a household.
-                by_generation.remove(&generation);
+                if let Some(pos) = by_gen.iter().position(|(g, _)| *g == generation) {
+                    by_gen.swap_remove(pos);
+                }
                 continue;
             }
             available[child] = false;
             sibling_rank[child] = rank;
-            if let Some(first) = by_generation.insert(generation, child) {
+            if let Some((_, first_slot)) = by_gen.iter_mut().find(|(g, _)| *g == generation) {
+                let first = *first_slot;
+                *first_slot = child;
                 groups.join(first, child);
+            } else {
+                by_gen.push((generation, child));
             }
         }
     }
@@ -117,24 +129,45 @@ pub(super) fn positions(
         }
     }
 
-    let mut best = Vec::new();
+    let align_index = AlignIndex::new(generations, unions, &block_of);
+    let mut best = vec![0.0; generations.len()];
+    let mut candidate = vec![0.0; generations.len()];
     let mut best_score = f64::INFINITY;
+    let mut rows_scratch = rows.clone();
+    let mut align_targets = vec![0.0; blocks.len()];
+    let mut align_rank = vec![0; blocks.len()];
+    let mut crossing_edges = Vec::new();
+    let mut crossing_targets = Vec::new();
+    let mut crossing_counts = Vec::new();
     let mut consider = |positions: &[f32], rows: &BTreeMap<i32, Vec<usize>>| {
-        let mut candidate = positions.to_vec();
+        candidate.copy_from_slice(positions);
+        for (&generation, row) in rows {
+            let dst = rows_scratch.get_mut(&generation).unwrap();
+            dst.clear();
+            dst.extend_from_slice(row);
+        }
         align_blocks(
-            generations,
-            unions,
-            &mut rows.clone(),
+            &align_index,
+            &mut rows_scratch,
             &blocks,
-            &block_of,
             &sibling_order,
+            &mut align_targets,
+            &mut align_rank,
             &mut candidate,
         );
         // Keep long connectors costly even when the endpoint order looks better.
-        let score = cost(unions, &candidate) + CROSSING_COST * crossings(&links, &candidate) as f64;
+        let score = cost(unions, &candidate)
+            + CROSSING_COST
+                * crossings(
+                    &links,
+                    &candidate,
+                    &mut crossing_edges,
+                    &mut crossing_targets,
+                    &mut crossing_counts,
+                ) as f64;
         if score < best_score {
             best_score = score;
-            best = candidate;
+            std::mem::swap(&mut best, &mut candidate);
         }
     };
     consider(&x, &rows);
@@ -312,22 +345,34 @@ fn order_layer(
     pack(row, blocks, targets, x);
 }
 
-fn crossings(links: &Links<'_>, x: &[f32]) -> usize {
+fn crossings(
+    links: &Links<'_>,
+    x: &[f32],
+    edges: &mut Vec<(f32, f32)>,
+    targets: &mut Vec<f32>,
+    counts: &mut Vec<usize>,
+) -> usize {
     links
         .values()
         .map(|layer| {
-            let mut edges: Vec<_> = layer
-                .iter()
-                .map(|&(adults, child)| (center(adults, x).unwrap(), x[child]))
-                .collect();
-            let mut targets: Vec<_> = edges.iter().map(|&(_, target)| target).collect();
+            edges.clear();
+            targets.clear();
+            edges.reserve(layer.len());
+            targets.reserve(layer.len());
+            for &(adults, child) in layer {
+                let origin = center(adults, x).unwrap();
+                let target = x[child];
+                edges.push((origin, target));
+                targets.push(target);
+            }
             targets.sort_by(f32::total_cmp);
             targets.dedup();
             // Sorting ties by the target excludes connections with a shared origin.
             edges.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
-            let mut counts = vec![0; targets.len() + 1];
+            counts.clear();
+            counts.resize(targets.len() + 1, 0);
             let mut total = 0;
-            for (seen, (_, target)) in edges.into_iter().enumerate() {
+            for (seen, &(_, target)) in edges.iter().enumerate() {
                 let mut rank = targets.partition_point(|&p| p < target) + 1;
                 let mut prefix = rank;
                 let mut at_or_before = 0;
@@ -412,46 +457,58 @@ fn align_descendant_blocks<'a>(
     }
 }
 
-fn align_blocks(
-    generations: &[i32],
-    unions: &[Union<'_>],
-    rows: &mut BTreeMap<i32, Vec<usize>>,
-    blocks: &[Vec<usize>],
-    block_of: &[usize],
-    sibling_order: &BlockOrder,
-    x: &mut [f32],
-) {
-    let targets: Vec<_> = blocks
-        .iter()
-        .map(|block| center(block, x).unwrap())
-        .collect();
-    let mut parent_blocks = vec![Vec::new(); x.len()];
-    let mut couples = BTreeMap::<i32, Vec<(usize, usize)>>::new();
-    for family in unions {
-        if let &[a, b] = family.adults.as_slice() {
-            if generations[a] == generations[b] {
-                couples.entry(generations[a]).or_default().push((a, b));
+struct AlignIndex {
+    parent_blocks: Vec<Vec<usize>>,
+    couples: BTreeMap<i32, Vec<(usize, usize)>>,
+}
+
+impl AlignIndex {
+    fn new(generations: &[i32], unions: &[Union<'_>], block_of: &[usize]) -> Self {
+        let mut parent_blocks = vec![Vec::new(); generations.len()];
+        let mut couples = BTreeMap::<i32, Vec<(usize, usize)>>::new();
+        for family in unions {
+            if let &[a, b] = family.adults.as_slice() {
+                if generations[a] == generations[b] {
+                    couples.entry(generations[a]).or_default().push((a, b));
+                }
             }
-        }
-        for &child in &family.children {
-            for &adult in &family.adults {
-                let block = block_of[adult];
-                if generations[adult] + 1 == generations[child]
-                    && !parent_blocks[child].contains(&block)
-                {
-                    parent_blocks[child].push(block);
+            for &child in &family.children {
+                for &adult in &family.adults {
+                    let block = block_of[adult];
+                    if generations[adult] + 1 == generations[child]
+                        && !parent_blocks[child].contains(&block)
+                    {
+                        parent_blocks[child].push(block);
+                    }
                 }
             }
         }
+        Self {
+            parent_blocks,
+            couples,
+        }
     }
+}
 
-    let mut rank = vec![0; blocks.len()];
+fn align_blocks(
+    index: &AlignIndex,
+    rows: &mut BTreeMap<i32, Vec<usize>>,
+    blocks: &[Vec<usize>],
+    sibling_order: &BlockOrder,
+    targets: &mut [f32],
+    rank: &mut [usize],
+    x: &mut [f32],
+) {
+    for (id, block) in blocks.iter().enumerate() {
+        targets[id] = center(block, x).unwrap();
+    }
+    let mut parent_order = Vec::new();
     // Fix younger rows first so each older row follows the final spouse order.
     for (&generation, row) in rows.iter_mut().rev() {
-        let mut parent_order = Vec::new();
-        for &(a, b) in couples.get(&(generation + 1)).into_iter().flatten() {
+        parent_order.clear();
+        for &(a, b) in index.couples.get(&(generation + 1)).into_iter().flatten() {
             let (left, right) = if x[a] < x[b] { (a, b) } else { (b, a) };
-            let (left, right) = (&parent_blocks[left], &parent_blocks[right]);
+            let (left, right) = (&index.parent_blocks[left], &index.parent_blocks[right]);
             for &before in left.iter().filter(|block| !right.contains(block)) {
                 for &after in right.iter().filter(|block| !left.contains(block)) {
                     parent_order.push((before, after));
@@ -467,8 +524,8 @@ fn align_blocks(
         }
 
         row.sort_by(|&a, &b| targets[a].total_cmp(&targets[b]));
-        if enforce_order(row, sibling_order, &parent_order, &mut rank) {
-            pack(row, blocks, &targets, x);
+        if enforce_order(row, sibling_order, &parent_order, rank) {
+            pack(row, blocks, targets, x);
         }
     }
 }

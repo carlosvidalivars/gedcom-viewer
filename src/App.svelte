@@ -3,19 +3,43 @@
   import { isTauri } from '@tauri-apps/api/core';
   import { compactViewport } from './lib/mobile';
   import { onMount, tick } from 'svelte';
-  import { ArrowDown, ArrowUp, BookOpen, ChevronDown, CircleHelp, Crosshair, EllipsisVertical, Expand, FolderOpen, GitBranch,
-    GitFork, ImagePlus, MapPin, Maximize, Minus, Plus, RefreshCw, Search, Shrink, SlidersHorizontal, Trees, Users, X, ScanSearch } from '@lucide/svelte';
+  import ArrowDown from '@lucide/svelte/icons/arrow-down';
+  import ArrowUp from '@lucide/svelte/icons/arrow-up';
+  import BarChart3 from '@lucide/svelte/icons/chart-column';
+  import BookOpen from '@lucide/svelte/icons/book-open';
+  import Camera from '@lucide/svelte/icons/camera';
+  import ChevronDown from '@lucide/svelte/icons/chevron-down';
+  import CircleHelp from '@lucide/svelte/icons/circle-question-mark';
+  import Crosshair from '@lucide/svelte/icons/crosshair';
+  import EllipsisVertical from '@lucide/svelte/icons/ellipsis-vertical';
+  import Expand from '@lucide/svelte/icons/expand';
+  import FolderOpen from '@lucide/svelte/icons/folder-open';
+  import GitBranch from '@lucide/svelte/icons/git-branch';
+  import GitFork from '@lucide/svelte/icons/git-fork';
+  import ImagePlus from '@lucide/svelte/icons/image-plus';
+  import MapPin from '@lucide/svelte/icons/map-pin';
+  import Maximize from '@lucide/svelte/icons/maximize';
+  import Minus from '@lucide/svelte/icons/minus';
+  import Plus from '@lucide/svelte/icons/plus';
+  import RefreshCw from '@lucide/svelte/icons/refresh-cw';
+  import ScanSearch from '@lucide/svelte/icons/scan-search';
+  import Search from '@lucide/svelte/icons/search';
+  import Shrink from '@lucide/svelte/icons/shrink';
+  import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
+  import Trees from '@lucide/svelte/icons/trees';
+  import Users from '@lucide/svelte/icons/users';
+  import X from '@lucide/svelte/icons/x';
   import PersonPanel from './components/PersonPanel.svelte';
   import RepositoryDialog from './components/RepositoryDialog.svelte';
   import { tokenStorage, credentialAccount, forgetToken, readToken, rememberToken } from './lib/credentials';
   import { connectEngine } from './lib/engine';
-  import { displayName } from './lib/format';
+  import { cardDate, displayName, life, marriageLocality } from './lib/format';
   import { zoomLabels, type ZoomLevel } from './lib/zoom';
   import { clean, defaults, readSettings, repositoryKey, saveSettings, synchronize } from './lib/github';
   import type { Repo, RepositoryContext, Snapshot } from './lib/github';
   import { localMedia, portraitSource } from './lib/photo-source';
   import type { createRenderer } from './lib/renderer';
-  import type { AncestorLocations, Branches, Details, Direction, Kinship, Layout, Mode, PersonLabel, Stats, TreeNode } from './lib/types';
+  import type { AncestorLocations, Branches, Details, Direction, Kinship, Layout, Mode, SearchMatchField, SearchResult, SearchScope, Stats, TreeInsights, TreeNode } from './lib/types';
 
   let engine: ReturnType<typeof connectEngine>;
   let renderer = $state.raw<Awaited<ReturnType<typeof createRenderer>>>();
@@ -39,6 +63,7 @@
   let panel = $state(true);
   const android = /Android/i.test(navigator.userAgent);
   let compact = $state(false);
+  let searchArea: HTMLDivElement;
   let searchInput: HTMLInputElement;
   let mobilePopover = $state<'view' | 'menu' | null>(null);
   let fullscreen = $state(false);
@@ -65,13 +90,54 @@
   let mapError = $state('');
   let ancestorLocations = $state.raw<AncestorLocations>();
   let mapRequest = 0;
+  let InsightsDialog = $state.raw<typeof import('./components/TreeInsightsDialog.svelte').default>();
+  let insightsLoading = $state(false);
+  let insightsError = $state('');
+  let treeInsights = $state.raw<TreeInsights>();
+  let insightsRequest = 0;
   let tokenStoreLabel = $state<string>();
   let savedAccount = $state<string>();
   let diagnostics = $state(false);
   let query = $state('');
-  let results = $state<PersonLabel[]>([]);
+  let searchScope = $state<SearchScope>('all');
+  let results = $state<SearchResult[]>([]);
+  let searchTotal = $state(0);
   let searching = $state(false);
+  let searchPending = $state(false);
   let resultIndex = $state(-1);
+  const searchScopes: { value: SearchScope; label: string }[] = [
+    { value: 'all', label: 'Todo' },
+    { value: 'nickname', label: 'Mote' },
+    { value: 'place', label: 'Lugar' },
+    { value: 'occupation', label: 'Oficio' },
+    { value: 'date', label: 'Año' },
+    { value: 'source', label: 'Fuente' },
+    { value: 'notes', label: 'Notas' },
+  ];
+  const matchFieldLabels: Record<SearchMatchField, string> = {
+    nickname: 'Mote',
+    alias: 'Alias',
+    place: 'Lugar',
+    occupation: 'Oficio',
+    date: 'Fecha',
+    source: 'Fuente',
+    note: 'Nota',
+  };
+  const searchPlaceholder = $derived.by(() => {
+    switch (searchScope) {
+      case 'nickname': return 'Buscar por mote o apodo…';
+      case 'place': return 'Buscar localidad, provincia o parroquia…';
+      case 'occupation': return 'Buscar profesión u oficio…';
+      case 'date': return 'Año o rango (ej. 1900-1920)…';
+      case 'source': return 'Buscar por título de fuente…';
+      case 'notes': return 'Buscar texto en notas…';
+      default: return compact ? 'Nombre, mote, lugar, año…' : 'Buscar por nombre, mote, lugar, oficio, año o ID';
+    }
+  });
+  let history = $state<string[]>([]);
+  let historyIndex = $state(-1);
+  const canBack = $derived(historyIndex > 0);
+  const canForward = $derived(historyIndex >= 0 && historyIndex < history.length - 1);
   let searchTimer: ReturnType<typeof setTimeout>;
   let blurTimer: ReturnType<typeof setTimeout>;
   let session = $state.raw<{ key: string; token: string }>();
@@ -207,12 +273,20 @@
     details = undefined;
     path = undefined;
     query = '';
+    searchScope = 'all';
     results = [];
+    searchTotal = 0;
     status = '';
     searching = false;
+    searchPending = false;
     diagnostics = false;
     MapDialog = undefined;
     ancestorLocations = undefined;
+    InsightsDialog = undefined;
+    treeInsights = undefined;
+    history = [];
+    historyIndex = -1;
+    renderer?.highlightPath([]);
     await Promise.all([updateLayout('fit'), select(data.root, false, false, undefined, !compact)]);
   }
 
@@ -241,13 +315,21 @@
     } catch (e) { if (ticket === layoutRequest && loaded === generation) error = describe(e); }
   }
 
-  async function select(id: string, pan = false, refocusIfHidden = false, key?: string, openPanel = true) {
+  async function select(id: string, pan = false, refocusIfHidden = false, key?: string, openPanel = true, recordHistory = true) {
     lastTreeClick = '';
     const ticket = ++selectionRequest;
     const loaded = generation;
     selection = id;
     selectionKey = key;
     path = undefined;
+    renderer?.highlightPath([]);
+    if (recordHistory && history[historyIndex] !== id) {
+      const nextHistory = history.slice(0, historyIndex + 1);
+      nextHistory.push(id);
+      if (nextHistory.length > 60) nextHistory.shift();
+      history = nextHistory;
+      historyIndex = nextHistory.length - 1;
+    }
     if (openPanel) panel = true;
     mobilePopover = null;
     renderer?.selection(selectedNode?.key ?? '', branches);
@@ -260,6 +342,18 @@
       const next = await engine.request('details', { id });
       if (ticket === selectionRequest && loaded === generation) details = next;
     } catch (e) { if (ticket === selectionRequest && loaded === generation) error = describe(e); }
+  }
+
+  function goBack() {
+    if (!canBack) return;
+    historyIndex--;
+    void select(history[historyIndex], true, true, undefined, true, false);
+  }
+
+  function goForward() {
+    if (!canForward) return;
+    historyIndex++;
+    void select(history[historyIndex], true, true, undefined, true, false);
   }
 
   function closePanel() {
@@ -283,11 +377,12 @@
     if (busy || !selection) return;
     if (compact) panel = false;
     if (focus === selection) {
-      renderer?.center(focus);
+      renderer?.center(selectedNode?.key ?? focus);
       return;
     }
     focus = selection;
     path = undefined;
+    renderer?.highlightPath([]);
     branches = {};
     void updateLayout('focus');
   }
@@ -340,30 +435,68 @@
     }
   }
 
-  function onSearch() {
+  function onSearch(immediate = false) {
     clearTimeout(searchTimer);
     const ticket = ++searchRequest;
     const loaded = generation;
     const input = query.trim();
+    const scope = searchScope;
     resultIndex = -1;
-    searching = input.length > 0;
-    results = [];
-    if (!input) return;
-    searchTimer = setTimeout(async () => {
+    if (!input) {
+      results = [];
+      searchTotal = 0;
+      searchPending = false;
+      return;
+    }
+    searching = true;
+    searchPending = true;
+    const run = async () => {
       try {
-        const next = await engine.request('search', { query: input });
-        if (loaded === generation && ticket === searchRequest) results = next;
-      } catch (e) { if (ticket === searchRequest) error = describe(e); }
-    }, 80);
+        const next = await engine.request('search', { query: input, scope, limit: 40 });
+        if (loaded === generation && ticket === searchRequest) {
+          results = next.results;
+          searchTotal = next.total;
+          searchPending = false;
+        }
+      } catch (e) {
+        if (ticket === searchRequest) {
+          searchPending = false;
+          error = describe(e);
+        }
+      }
+    };
+    if (immediate) void run();
+    else searchTimer = setTimeout(run, 80);
   }
 
-  function pick(person: PersonLabel) {
+  function setSearchScope(next: SearchScope) {
+    clearTimeout(blurTimer);
+    searchScope = next;
+    searching = true;
+    if (query.trim()) onSearch(true);
+    else {
+      results = [];
+      searchTotal = 0;
+      searchPending = false;
+    }
+    searchInput?.focus();
+  }
+
+  function formatMatchText(field: SearchMatchField, text: string) {
+    if (field !== 'date') return text;
+    const sep = text.indexOf(' · ');
+    return sep > 0 ? `${text.slice(0, sep + 3)}${cardDate(text.slice(sep + 3))}` : cardDate(text);
+  }
+
+  function pick(person: SearchResult) {
     if (compact) searchInput.blur();
     clearTimeout(blurTimer);
     searchRequest++;
     query = '';
     searching = false;
+    searchPending = false;
     results = [];
+    searchTotal = 0;
     void select(person.id, true, true);
   }
 
@@ -385,8 +518,62 @@
     const loaded = generation;
     try {
       const result = await engine.request('kinship', { from: central, to: id });
-      if (id === selection && central === focus && loaded === generation) path = result;
+      if (id === selection && central === focus && loaded === generation) {
+        path = result;
+        renderer?.highlightPath(result.map(step => step.id));
+      }
     } catch (e) { error = describe(e); }
+  }
+
+  async function openInsights() {
+    if (busy || !stats || !focus) return;
+    mobilePopover = null;
+    const ticket = ++insightsRequest;
+    const loaded = generation;
+    const central = focus;
+    try {
+      const module = await import('./components/TreeInsightsDialog.svelte');
+      if (ticket !== insightsRequest || loaded !== generation || central !== focus) return;
+      InsightsDialog = module.default;
+    } catch (e) {
+      if (ticket === insightsRequest && loaded === generation) error = 'No se pudo abrir el análisis. ' + describe(e);
+      return;
+    }
+    insightsLoading = true;
+    insightsError = '';
+    treeInsights = undefined;
+    try {
+      const result = await engine.request('insights', { id: central });
+      if (ticket === insightsRequest && loaded === generation) {
+        treeInsights = result;
+      }
+    } catch (e) {
+      if (ticket === insightsRequest && loaded === generation) {
+        insightsError = describe(e);
+      }
+    } finally {
+      if (ticket === insightsRequest && loaded === generation) {
+        insightsLoading = false;
+      }
+    }
+  }
+
+  async function exportTreePng() {
+    if (!renderer || !layout) return;
+    mobilePopover = null;
+    try {
+      const blob = await renderer.exportPng(source);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      const slug = source.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'arbol';
+      link.href = url;
+      link.download = `linaje-${slug}.png`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      status = 'Imagen PNG exportada';
+    } catch (e) {
+      error = describe(e);
+    }
   }
 
   async function openMap() {
@@ -547,7 +734,7 @@
 
   // Leave native Back untouched on the main screen. While a surface is open,
   // dismiss the topmost one, just as Escape would on the desktop.
-  const interceptBack = $derived(Boolean(githubDialog || MapDialog || mobilePopover || searching ||
+  const interceptBack = $derived(Boolean(githubDialog || MapDialog || InsightsDialog || mobilePopover || searching ||
     (compact && panel) || fullscreen));
   $effect(() => {
     if (!android || !isTauri() || !interceptBack) return;
@@ -566,16 +753,64 @@
   });
 
   function fullscreenKeys(event: KeyboardEvent) {
-    if (event.key !== 'Escape' || githubDialog || MapDialog || document.querySelector('dialog[open]')) return;
-    if (mobilePopover) {
+    const dialogOpen = Boolean(githubDialog || MapDialog || InsightsDialog || document.querySelector('dialog[open]'));
+    if (event.key === 'Escape') {
+      if (dialogOpen) return;
+      if (mobilePopover) {
+        event.preventDefault();
+        mobilePopover = null;
+      } else if (compact && panel) {
+        event.preventDefault();
+        closePanel();
+      } else if (fullscreen) {
+        event.preventDefault();
+        void toggleFullscreen();
+      }
+      return;
+    }
+    if (dialogOpen) return;
+
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
       event.preventDefault();
-      mobilePopover = null;
-    } else if (compact && panel) {
+      searchInput?.focus();
+      searchInput?.select();
+      return;
+    }
+    if (event.altKey && event.key === 'ArrowLeft') {
       event.preventDefault();
-      closePanel();
-    } else if (fullscreen) {
+      goBack();
+      return;
+    }
+    if (event.altKey && event.key === 'ArrowRight') {
       event.preventDefault();
-      void toggleFullscreen();
+      goForward();
+      return;
+    }
+
+    const target = event.target as HTMLElement | null;
+    if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) {
+      return;
+    }
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+
+    if (event.key === '/') {
+      event.preventDefault();
+      searchInput?.focus();
+    } else if (event.key === '+' || event.key === '=') {
+      event.preventDefault();
+      renderer?.zoom(1.2);
+    } else if (event.key === '-') {
+      event.preventDefault();
+      renderer?.zoom(1 / 1.2);
+    } else if (event.key === '0') {
+      event.preventDefault();
+      renderer?.fit();
+    } else if (event.key.toLowerCase() === 'c' && focus) {
+      renderer?.center(focus);
+    } else if (event.key.toLowerCase() === 'm' && stats && focus && !busy) {
+      void openMap();
+    } else if (event.key.toLowerCase() === 'i' && stats && focus && !busy) {
+      void openInsights();
     }
   }
 </script>
@@ -586,21 +821,102 @@
 <div class="shell" class:tree-fullscreen={fullscreen}>
   <header class="topbar">
     <div class="wordmark"><img class="brand-icon" src="./linaje.svg" alt="" /><span class="brand-name">Linaje</span></div>
-    <div class="search-area">
+    <div class="search-area" bind:this={searchArea}
+      onfocusout={(event) => {
+        if (searchArea.contains(event.relatedTarget as Node | null)) return;
+        blurTimer = setTimeout(() => { searching = false; }, 170);
+      }}>
       <div class="search-field">
         <Search size={18} />
-        <input bind:this={searchInput} enterkeyhint="search" autocapitalize="words" autocomplete="off" aria-label="Buscar personas" placeholder={compact ? 'Buscar persona…' : 'Buscar por nombre o identificador'} bind:value={query}
-          disabled={!stats || busy} oninput={onSearch} onkeydown={searchKeys} role="combobox"
+        {#if searchScope !== 'all'}
+          <button type="button" class="scope-active-pill" title="Quitar filtro de búsqueda"
+            onmousedown={(event) => event.preventDefault()}
+            onclick={() => setSearchScope('all')}>
+            {searchScopes.find(item => item.value === searchScope)?.label}
+            <X size={11} />
+          </button>
+        {/if}
+        <input bind:this={searchInput} enterkeyhint="search" autocapitalize="words" autocomplete="off" aria-label="Buscar personas" placeholder={searchPlaceholder} bind:value={query}
+          disabled={!stats || busy} oninput={() => onSearch()} onkeydown={searchKeys} role="combobox"
           aria-autocomplete="list" aria-expanded={searching} aria-controls={searching ? 'person-results' : undefined}
           aria-activedescendant={searching && resultIndex >= 0 ? `person-option-${resultIndex}` : undefined}
-          onfocus={() => { mobilePopover = null; if (query.trim()) onSearch(); }} onblur={() => { blurTimer = setTimeout(() => { searching = false; }, 170); }} />
-        {#if query}<button type="button" class="icon-button" aria-label="Borrar búsqueda" onclick={() => { query = ''; onSearch(); }}><X size={15} /></button>{/if}
+          onfocus={() => { clearTimeout(blurTimer); mobilePopover = null; searching = true; if (query.trim()) onSearch(true); }} />
+        {#if query || searchScope !== 'all'}<button type="button" class="icon-button" aria-label="Borrar búsqueda"
+          onmousedown={(event) => event.preventDefault()}
+          onclick={() => { if (query) { query = ''; onSearch(); } else setSearchScope('all'); }}><X size={15} /></button>{/if}
       </div>
       {#if searching}
-        <div class="search-results" id="person-results" role="listbox" aria-label="Resultados de personas">
-          {#each results as person, i (person.id)}
-            <button class:highlight={i === resultIndex} role="option" aria-selected={i === resultIndex} id={`person-option-${i}`} type="button" onclick={() => pick(person)}><span>{displayName(person)}</span><small>{person.id}</small></button>
-          {:else}<p>Sin coincidencias</p>{/each}
+        <div class="search-results">
+          <div class="search-scopes" role="group" aria-label="Filtrar campo de búsqueda">
+            {#each searchScopes as item (item.value)}
+              <button type="button" class="scope-chip" class:active={searchScope === item.value}
+                aria-pressed={searchScope === item.value}
+                onmousedown={(event) => event.preventDefault()}
+                onclick={() => setSearchScope(item.value)}>
+                {item.label}
+              </button>
+            {/each}
+          </div>
+          <div id="person-results" role="listbox" aria-label="Resultados de personas">
+            {#if !query.trim()}
+              <p class="search-hint">
+                {#if searchScope === 'date'}
+                  Escribe un año (<code>1958</code>), mes (<code>mayo</code>) o rango (<code>1900-1920</code>).
+                {:else if searchScope === 'notes'}
+                  Busca palabras dentro de las notas personales y familiares.
+                {:else if searchScope === 'place'}
+                  Busca por pueblo, ciudad, provincia o parroquia.
+                {:else if searchScope === 'nickname'}
+                  Busca por apodo o mote registrado (<code>NICK</code>).
+                {:else if searchScope === 'occupation'}
+                  Busca por profesión, oficio o evento.
+                {:else if searchScope === 'source'}
+                  Busca personas vinculadas a una fuente documental.
+                {:else}
+                  Combina campos libremente: <code>Valencia 1958</code>, <code>1900-1920</code>, <code>mote:</code>, <code>lugar:</code>, <code>nota:</code>…
+                {/if}
+              </p>
+            {:else}
+              {#if !searchPending && results.length > 0}
+                <div class="search-count">
+                  {#if searchTotal > results.length}
+                    Mostrando {results.length} de {searchTotal.toLocaleString('es')} coincidencias
+                  {:else}
+                    {searchTotal} {searchTotal === 1 ? 'coincidencia' : 'coincidencias'}
+                  {/if}
+                </div>
+              {/if}
+              {#each results as person, i (person.id)}
+                {@const subtitle = [life(person.birth ?? '', person.death ?? ''), marriageLocality(person.birthPlace ?? ''), person.matchField !== 'occupation' ? person.occupation : ''].filter(Boolean).join(' · ')}
+                <button class="search-option" class:highlight={i === resultIndex} role="option" aria-selected={i === resultIndex} id={`person-option-${i}`} type="button"
+                  onmousedown={(event) => event.preventDefault()}
+                  onclick={() => pick(person)}>
+                  <span class="search-item-main">
+                    <strong>{displayName(person)}</strong>
+                    {#if subtitle}<span class="search-item-meta">{subtitle}</span>{/if}
+                    {#if person.matchField && person.matchText}
+                      <span class="search-match">
+                        <span class={`search-match-tag is-${person.matchField}`}>{matchFieldLabels[person.matchField]}</span>
+                        <span class="search-match-text">{formatMatchText(person.matchField, person.matchText)}</span>
+                      </span>
+                    {/if}
+                  </span>
+                  <small title={person.id}>{person.id}</small>
+                </button>
+              {:else}
+                <div class="search-empty">
+                  <p>{searchPending ? 'Buscando…' : 'Sin coincidencias'}</p>
+                  {#if !searchPending && searchScope === 'all'}
+                    <button type="button" class="search-fallback-btn"
+                      onmousedown={(event) => event.preventDefault()}
+                      onclick={() => setSearchScope('notes')}>
+                      Buscar «{query.trim()}» en notas
+                    </button>
+                  {/if}
+                </div>
+              {/each}
+            {/if}
+          </div>
         </div>
       {/if}
     </div>
@@ -660,7 +976,9 @@
         </div>
         <div class="popover-row">
           <button class="depth map-toggle" type="button" aria-label="Mapa de antepasados" disabled={!stats || !focus || busy}
-            onclick={() => void openMap()}><MapPin size={15} /> Mapa de antepasados</button>
+            onclick={() => void openMap()}><MapPin size={15} /> Mapa</button>
+          <button class="depth map-toggle" type="button" aria-label="Análisis del árbol" disabled={!stats || !focus || busy}
+            onclick={() => void openInsights()}><BarChart3 size={15} /> Análisis</button>
         </div>
         <div class="popover-row">
           <label class="depth"><span>Niveles</span><select aria-label="Niveles de expansión" bind:value={depth} disabled={!stats || busy} onchange={() => updateLayout()}>
@@ -697,6 +1015,10 @@
           <button class="primary-button" type="button" disabled={busy}
             onclick={() => { mobilePopover = null; fileInput.click(); }}><FolderOpen size={16} /> Abrir GEDCOM</button>
         </div>
+        {#if renderer && layout}
+          <button class="secondary-button popover-export-btn" type="button" disabled={busy}
+            onclick={() => void exportTreePng()}><Camera size={15} /> Exportar vista como PNG</button>
+        {/if}
         {#if status}
           <p class="popover-status">{status}</p>
         {/if}
@@ -739,10 +1061,16 @@
           </div>
           <div class="tree-options">
             <button class="depth map-toggle" type="button" aria-label="Mapa de antepasados" disabled={!stats || !focus || busy}
-              title="Ver mapa de ubicaciones de los antepasados"
+              title="Ver mapa de ubicaciones de los antepasados (M)"
               onclick={() => void openMap()}>
               <MapPin size={15} />
               <span>Mapa</span>
+            </button>
+            <button class="depth map-toggle" type="button" aria-label="Análisis del árbol" disabled={!stats || !focus || busy}
+              title="Estadísticas, cobertura ancestral, cronología y auditoría del GEDCOM (I)"
+              onclick={() => void openInsights()}>
+              <BarChart3 size={15} />
+              <span>Análisis</span>
             </button>
             <button class="depth hybrid-toggle" type="button" aria-label="Vista híbrida" aria-pressed={hybrid} disabled={!stats || busy}
               title="Mostrar ascendientes en semicírculo"
@@ -797,8 +1125,9 @@
             <div class="camera-rule camera-zoom"></div>
             <button type="button" class="icon-button inspect-person" title="Acercar a la persona seleccionada" aria-label="Acercar a la persona seleccionada"
               disabled={!renderer || !layout} onclick={() => renderer?.preset('story')}><ScanSearch size={17} /></button>
-            <button type="button" class="icon-button" title="Ajustar a la vista" aria-label="Ajustar a la vista" disabled={!renderer || !layout} onclick={() => renderer?.fit()}><Maximize size={16} /></button>
-            <button type="button" class="icon-button" title="Volver al centro" aria-label="Volver al centro" disabled={!renderer || !layout} onclick={() => renderer?.center(focus)}><Crosshair size={17} /></button>
+            <button type="button" class="icon-button" title="Ajustar a la vista (0)" aria-label="Ajustar a la vista" disabled={!renderer || !layout} onclick={() => renderer?.fit()}><Maximize size={16} /></button>
+            <button type="button" class="icon-button" title="Volver al centro (C)" aria-label="Volver al centro" disabled={!renderer || !layout} onclick={() => renderer?.center(focus)}><Crosshair size={17} /></button>
+            <button type="button" class="icon-button camera-export" title="Exportar vista como PNG" aria-label="Exportar vista como PNG" disabled={!renderer || !layout} onclick={() => void exportTreePng()}><Camera size={16} /></button>
           </div>
         </div>
       </div>
@@ -807,6 +1136,7 @@
         {#if compact}<div class="sheet-backdrop" role="presentation" onclick={closePanel}></div>{/if}
         {#key (details?.id ?? '') + ':' + (context?.commit ?? '') + ':' + Boolean(context?.token)}
           <PersonPanel {details} root={focus} node={selectedNode} flags={(Object.keys(branches[selectedNode?.key ?? ''] ?? {}) as Direction[])} {context} {path} {findLocalMedia}
+            {canBack} {canForward} {goBack} {goForward}
             select={(id) => void select(id, true, true)} focus={refocus} branch={(direction) => { if (selectedNode) toggleBranch(selectedNode.key, direction); }} {calculate} close={closePanel} />
         {/key}
       {/if}
@@ -825,4 +1155,6 @@
     {busy} error={githubError} dismiss={() => { githubDialog = false; }} {connect} {save} />{/if}
   {#if MapDialog}<MapDialog data={ancestorLocations} loading={mapLoading} error={mapError}
     select={(id) => void select(id, true, true)} dismiss={() => { MapDialog = undefined; }} />{/if}
+  {#if InsightsDialog}<InsightsDialog data={treeInsights} loading={insightsLoading} error={insightsError}
+    select={(id) => void select(id, true, true)} dismiss={() => { InsightsDialog = undefined; }} />{/if}
 </div>

@@ -143,7 +143,7 @@ impl<'a> Branches<'a> {
 
         if down {
             let mut descent = BinaryHeap::from([Reverse((0, 0))]);
-            let mut visited_families = HashSet::new();
+            let mut visited_families = vec![false; tree.families.len()];
             if siblings {
                 // Add collateral children only once for each GEDCOM family.
                 // A child with its own ancestral link already has a household.
@@ -159,7 +159,8 @@ impl<'a> Branches<'a> {
                             .iter()
                             .map(|&slot| Reverse((distance, slot))),
                     );
-                    if visited_families.insert(f) {
+                    if !visited_families[f] {
+                        visited_families[f] = true;
                         let children = view.children(
                             f,
                             generation,
@@ -171,23 +172,27 @@ impl<'a> Branches<'a> {
                     }
                 }
             }
-            let mut visited_people = HashSet::new();
+            let mut visited_people = vec![false; view.nodes.len()];
             while let Some(Reverse((distance, adult))) = descent.pop() {
-                if !visited_people.insert(adult) {
+                if adult >= visited_people.len() {
+                    visited_people.resize(adult + 1, false);
+                }
+                if visited_people[adult] {
                     continue;
                 }
+                visited_people[adult] = true;
                 let person = view.nodes[adult].person;
                 view.nodes[adult].can_down = view.branch_flags(adult, "down").is_some();
                 for &f in &tree.people[person].unions {
                     let family = &tree.families[f];
-                    if visited_families.contains(&f) || suppressed.contains(family.id.as_str()) {
+                    if visited_families[f] || suppressed.contains(family.id.as_str()) {
                         continue;
                     }
                     view.nodes[adult].can_down |= !family.children.is_empty();
                     if !view.within_depth(distance) {
                         continue;
                     }
-                    visited_families.insert(f);
+                    visited_families[f] = true;
                     let adults = view.partners(adult, f, distance + 1);
                     let children = view.children(
                         f,

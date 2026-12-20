@@ -13,5 +13,8 @@ unicode-normalization = "0.1"
 wasm-bindgen = "=0.2.126"
 
 [profile.release]
-lto = "thin"
+opt-level = "s"
+lto = true
 codegen-units = 1
+panic = "abort"
+strip = "symbols"

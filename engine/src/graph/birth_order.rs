@@ -12,7 +12,7 @@ pub(super) fn key(person: &Person) -> (bool, i32, u8, u8) {
     (date.is_none(), year, month, day)
 }
 
-fn parse(value: &str) -> Option<DateKey> {
+pub(crate) fn parse(value: &str) -> Option<DateKey> {
     let value = value.to_ascii_uppercase();
     let mut parts: Vec<_> = value.split_whitespace().collect();
     // Qualified dates retain their recorded reference date for layout ordering.

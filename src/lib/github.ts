@@ -66,7 +66,11 @@ async function github(url: string, token: string, accept: string, signal?: Abort
   if (response.ok) return response;
   if (response.status === 401) throw new Error('GitHub rechazó el token. Comprueba su validez.');
   if (response.status === 429 || response.headers.get('x-ratelimit-remaining') === '0') {
-    throw new Error('GitHub ha alcanzado su límite de peticiones. Inténtalo más tarde.');
+    const resetHeader = Number(response.headers.get('x-ratelimit-reset'));
+    const until = Number.isFinite(resetHeader) && resetHeader > 0
+      ? ` (disponible a las ${new Date(resetHeader * 1000).toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit' })})`
+      : '';
+    throw new Error(`GitHub ha alcanzado su límite de peticiones${until}. Inténtalo más tarde.`);
   }
   if (response.status === 404) throw new Error('GitHub no encontró la ruta o el token carece de acceso de lectura.');
   if (response.status === 403) throw new Error('GitHub denegó la petición. Revisa los permisos de lectura.');

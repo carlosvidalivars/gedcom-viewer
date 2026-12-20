@@ -1447,3 +1447,202 @@ fn card_summary_includes_hidden_children_and_personal_evidence() {
     assert_eq!(card["milestone"]["kind"], "RESI");
     assert_eq!(card["milestone"]["place"], "Lugo");
 }
+
+#[test]
+fn insights_computes_demographics_completeness_timeline_and_audit_issues() {
+    let tree = Tree::parse(DEMO).unwrap();
+    let report = json(&tree.insights("@I1@").unwrap());
+    assert_eq!(report["root"]["id"], "@I1@");
+    assert_eq!(report["summary"]["people"], 15);
+    assert_eq!(report["summary"]["families"], 6);
+    assert_eq!(report["summary"]["uniqueAncestors"], 6);
+    assert_eq!(report["summary"]["maxAncestorGeneration"], 2);
+    assert_eq!(report["completeness"][0]["known"], 2);
+    assert_eq!(report["completeness"][0]["possible"], 2);
+    assert_eq!(report["completeness"][1]["known"], 4);
+    assert_eq!(report["completeness"][1]["possible"], 4);
+    assert!(report["records"]["earliestPerson"]["person"]["id"].is_string());
+    assert!(report["records"]["longestLived"]["person"]["id"].is_string());
+    assert!(report["centuries"].as_array().unwrap().len() >= 2);
+    assert!(!report["timeline"].as_array().unwrap().is_empty());
+    assert!(!report["brickWalls"].as_array().unwrap().is_empty());
+
+    // Audit detection on synthetic anomalies + pedigree collapse
+    let anomalies = "\
+0 HEAD
+1 CHAR UTF-8
+0 @I1@ INDI
+1 NAME Hijo /Prueba/
+1 SEX M
+1 BIRT
+2 DATE 1900
+1 DEAT
+2 DATE 1890
+0 @I2@ INDI
+1 NAME Padre /Prueba/
+1 SEX M
+1 BIRT
+2 DATE 1920
+0 @I3@ INDI
+1 NAME Padre /Prueba/
+1 SEX M
+1 BIRT
+2 DATE 1920
+0 @I4@ INDI
+1 NAME Aislado /Solo/
+1 SEX M
+0 @F1@ FAM
+1 HUSB @I2@
+1 CHIL @I1@
+0 TRLR
+";
+    let bad = Tree::parse(anomalies.as_bytes()).unwrap();
+    let audit = json(&bad.insights("@I1@").unwrap());
+    let codes: Vec<_> = audit["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|issue| issue["code"].as_str().unwrap())
+        .collect();
+    assert!(codes.contains(&"death_before_birth"));
+    assert!(codes.contains(&"child_before_parent"));
+    assert!(codes.contains(&"possible_duplicate"));
+    assert!(codes.contains(&"disconnected"));
+    assert_eq!(audit["summary"]["disconnectedCount"], 2);
+}
+
+#[test]
+fn search_ranks_exact_and_prefix_matches_first_with_life_metadata() {
+    let gedcom = "\
+0 HEAD
+1 CHAR UTF-8
+0 @I1@ INDI
+1 NAME María /Elena Torres/
+1 BIRT
+2 DATE 1920
+2 PLAC Alicante, España
+0 @I2@ INDI
+1 NAME Elena /Romero/
+1 BIRT
+2 DATE 1958
+2 PLAC Valencia, España
+1 DEAT
+2 DATE 2020
+0 TRLR
+";
+    let tree = Tree::parse(gedcom.as_bytes()).unwrap();
+    let results = json(&tree.search("elena", 10));
+    assert_eq!(ids(&results), ["@I2@", "@I1@"]);
+    assert_eq!(results[0]["birth"], "1958");
+    assert_eq!(results[0]["death"], "2020");
+    assert_eq!(results[0]["birthPlace"], "Valencia, España");
+}
+
+#[test]
+fn ancestor_locations_includes_parent_child_migration_links() {
+    let gedcom = "\
+0 HEAD
+1 CHAR UTF-8
+0 @I1@ INDI
+1 NAME Elena /Romero/
+1 BIRT
+2 PLAC Valencia, España
+0 @I2@ INDI
+1 NAME Julián /Romero/
+1 BIRT
+2 PLAC Alicante, España
+0 @F1@ FAM
+1 HUSB @I2@
+1 CHIL @I1@
+0 TRLR
+";
+    let tree = Tree::parse(gedcom.as_bytes()).unwrap();
+    let result = json(&tree.ancestor_locations("@I1@").unwrap());
+    assert_eq!(result["links"], serde_json::json!([["@I2@", "@I1@"]]));
+}
+
+#[test]
+fn search_supports_places_occupations_dates_ranges_sources_prefixes_and_notes() {
+    let gedcom = "\
+0 HEAD
+1 CHAR UTF-8
+0 @I1@ INDI
+1 NAME Manuel /Serra Latorre/
+2 NICK El Cacho
+1 SEX M
+1 BIRT
+2 DATE 14 MAY 1904
+2 PLAC Benissa, Alicante, España
+1 OCCU Carpintero ebanista
+1 SOUR @S1@
+1 NOTE Emigró a Argelia en su juventud.
+0 @I2@ INDI
+1 NAME María /Vidal Torres/
+1 SEX F
+1 BIRT
+2 DATE 3 FEB 1908
+2 PLAC Altea, Alicante, España
+1 OCCU Maestra nacional
+0 @I3@ INDI
+1 NAME Vicente /Serra Vidal/
+1 SEX M
+1 BIRT
+2 DATE 1935
+2 PLAC Dénia, Alicante, España
+0 @F1@ FAM
+1 HUSB @I1@
+1 WIFE @I2@
+1 CHIL @I3@
+1 MARR
+2 DATE 12 OCT 1930
+2 PLAC Calpe, Alicante, España
+0 @S1@ SOUR
+1 TITL Padrón municipal de Benissa
+0 TRLR
+";
+    let tree = Tree::parse(gedcom.as_bytes()).unwrap();
+
+    // Place search (birth place + marriage place)
+    let benissa = json(&tree.search_scoped("benissa", "place", 20));
+    assert_eq!(benissa["total"], 1);
+    assert_eq!(ids(&benissa["results"]), ["@I1@"]);
+    assert_eq!(benissa["results"][0]["matchField"], "place");
+
+    let calpe = json(&tree.search_scoped("calpe", "all", 20));
+    assert_eq!(ids(&calpe["results"]), ["@I1@", "@I2@"]);
+    assert_eq!(calpe["results"][0]["matchField"], "place");
+
+    // Occupation search
+    let prof = json(&tree.search_scoped("ebanista", "all", 20));
+    assert_eq!(ids(&prof["results"]), ["@I1@"]);
+    assert_eq!(prof["results"][0]["matchField"], "occupation");
+
+    // Year range & Spanish month search
+    let range = json(&tree.search_scoped("1900-1910", "all", 20));
+    assert_eq!(ids(&range["results"]), ["@I1@", "@I2@"]);
+    assert_eq!(range["results"][0]["matchField"], "date");
+
+    let mayo = json(&tree.search_scoped("mayo 1904", "date", 20));
+    assert_eq!(ids(&mayo["results"]), ["@I1@"]);
+
+    // Source title search
+    let src = json(&tree.search_scoped("padron", "source", 20));
+    assert_eq!(ids(&src["results"]), ["@I1@"]);
+    assert_eq!(src["results"][0]["matchField"], "source");
+
+    // Combined multi-field query + inline prefixes
+    let combo = json(&tree.search_scoped("serra lugar:denia 1935", "all", 20));
+    assert_eq!(ids(&combo["results"]), ["@I3@"]);
+
+    let nick_prefix = json(&tree.search_scoped("mote:cacho sexo:m", "all", 20));
+    assert_eq!(ids(&nick_prefix["results"]), ["@I1@"]);
+    assert_eq!(nick_prefix["results"][0]["matchField"], "nickname");
+
+    // Notes: excluded from default "all", included with scope "notes" or "nota:" prefix
+    assert!(ids(&json(&tree.search("argelia", 10))).is_empty());
+    let note_scoped = json(&tree.search_scoped("argelia", "notes", 20));
+    assert_eq!(ids(&note_scoped["results"]), ["@I1@"]);
+    assert_eq!(note_scoped["results"][0]["matchField"], "note");
+    let note_prefix = json(&tree.search_scoped("nota:argelia", "all", 20));
+    assert_eq!(ids(&note_prefix["results"]), ["@I1@"]);
+}

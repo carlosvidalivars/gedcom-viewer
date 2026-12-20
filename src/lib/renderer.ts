@@ -8,13 +8,14 @@ import { fitName, overviewFont, paintName, type NameLayout } from './name-layout
 import { compactViewport } from './mobile';
 import { eventSummaryScale, zoomLevel, zoomPresets, type ZoomLevel } from './zoom';
 import { buildHybridLayout, drawHybridFan, drawOverviewFan, hitHybridFan } from './hybrid-fan';
-import type { HybridFan } from './hybrid-fan';
+import type { FanWedge, HybridFan } from './hybrid-fan';
 import type { PortraitSource } from './photo-source';
 import { bridgeHalfHeight, routeUnions } from './tree-routing';
 import type { Bounds, Connector, MarriageLabel, Point } from './tree-routing';
 import type { Branches, Direction, Layout, TreeNode } from './types';
 
 const lineColor = 0x53756b;
+const pathLineColor = 0xc27b26;
 const focusDuration = 700;
 const cssColor = (color: number) => `#${color.toString(16).padStart(6, '0')}`;
 
@@ -28,7 +29,7 @@ type FocusTransition = {
 };
 type FocusFrame = { scene: FocusTransition; mix: number; enterAlpha: number; exitAlpha: number };
 type LinkGraphics = {
-  container: Container; foliage: Graphics; edges: Graphics; active: Graphics; marks: Graphics; captions: Container;
+  container: Container; foliage: Graphics; edges: Graphics; pathEdges: Graphics; active: Graphics; marks: Graphics; captions: Container;
   labels: Map<MarriageLabel, { view: Container; color: number; compact: boolean }>;
 };
 
@@ -134,43 +135,57 @@ function drawSprigs(graphics: Graphics, a: Point, b: Point, view: Bounds, highli
 function linkGraphics(): LinkGraphics {
   const foliage = new Graphics();
   const edges = new Graphics();
+  const pathEdges = new Graphics();
   const active = new Graphics();
   const marks = new Graphics();
   const captions = new Container();
-  const container = new Container({ children: [foliage, edges, active, marks, captions] });
-  return { container, foliage, edges, active, marks, captions, labels: new Map() };
+  const container = new Container({ children: [foliage, edges, pathEdges, active, marks, captions] });
+  return { container, foliage, edges, pathEdges, active, marks, captions, labels: new Map() };
 }
 
-function drawLinks(segments: Connector[], bounds: Bounds, selected: string,
-  { foliage, edges, active, marks, captions, labels }: LinkGraphics, showFoliage: boolean, scale: number) {
+function segmentOnPath(segment: Connector, pathKeys: Set<string>) {
+  if (pathKeys.size < 2) return false;
+  let hits = 0;
+  for (const key of segment.members) {
+    if (pathKeys.has(key) && ++hits >= 2) return true;
+  }
+  return false;
+}
+
+function drawLinks(segments: Connector[], bounds: Bounds, selected: string, pathKeys: Set<string>,
+  { foliage, edges, pathEdges, active, marks, captions, labels }: LinkGraphics, showFoliage: boolean, scale: number) {
   foliage.clear();
   edges.clear();
+  pathEdges.clear();
   active.clear();
   marks.clear();
-  for (const segment of segments) {
-    if (!intersects(segment.bounds, bounds)) continue;
-    const highlighted = segment.members.includes(selected);
-    const target = highlighted ? active : edges;
-    for (const path of segment.paths) {
-      for (let i = 1; i < path.length; i++) {
-        const a = path[i - 1];
-        const b = path[i];
-        drawVisibleLine(target, a, b, bounds);
-        if (showFoliage) drawSprigs(foliage, a, b, bounds, highlighted);
-      }
-    }
-    for (const path of segment.dashedPaths) {
-      for (let i = 1; i < path.length; i++) drawVisibleLine(target, path[i - 1], path[i], bounds, true);
-    }
-  }
-  edges.stroke({ width: Math.max(2.6, 1 / scale), color: lineColor, alpha: 0.86 });
-  active.stroke({ width: Math.max(3.7, 1.65 / scale), color: accent, alpha: 0.95 });
   const visible = new Set<MarriageLabel>();
   const compact = scale < 0.50;
-  for (const { junction, married, joined, members, bridge, marriageLabel, bounds: segmentBounds } of segments) {
-    const highlighted = members.includes(selected);
-    const color = highlighted ? accent : lineColor;
-    if (marriageLabel && intersects(bounds, marriageLabel)) {
+  let hasPathEdges = false;
+  for (const segment of segments) {
+    const inView = intersects(segment.bounds, bounds);
+    const labelInView = Boolean(segment.marriageLabel && intersects(bounds, segment.marriageLabel));
+    if (!inView && !labelInView) continue;
+    const highlighted = selected !== '' && segment.memberSet.has(selected);
+    const onPath = !highlighted && segmentOnPath(segment, pathKeys);
+    if (inView) {
+      const target = highlighted ? active : onPath ? pathEdges : edges;
+      if (onPath) hasPathEdges = true;
+      for (const path of segment.paths) {
+        for (let i = 1; i < path.length; i++) {
+          const a = path[i - 1];
+          const b = path[i];
+          drawVisibleLine(target, a, b, bounds);
+          if (showFoliage) drawSprigs(foliage, a, b, bounds, highlighted || onPath);
+        }
+      }
+      for (const path of segment.dashedPaths) {
+        for (let i = 1; i < path.length; i++) drawVisibleLine(target, path[i - 1], path[i], bounds, true);
+      }
+    }
+    const color = highlighted ? accent : onPath ? pathLineColor : lineColor;
+    if (labelInView && segment.marriageLabel) {
+      const marriageLabel = segment.marriageLabel;
       visible.add(marriageLabel);
       const current = labels.get(marriageLabel);
       if (current?.color !== color || current.compact !== compact) {
@@ -180,17 +195,21 @@ function drawLinks(segments: Connector[], bounds: Bounds, selected: string,
         labels.set(marriageLabel, { view, color, compact });
       }
     }
-    if (bridge && intersects(bounds, segmentBounds)) {
+    if (inView && segment.bridge) {
+      const { bridge } = segment;
       const palette = generationColors(bridge.generation);
       marks.roundRect(bridge.left - 1, bridge.y - bridgeHalfHeight, bridge.right - bridge.left + 2,
-        2 * bridgeHalfHeight, 3).fill(palette.fill).stroke({ width: highlighted ? 2 : 1.5, color });
+        2 * bridgeHalfHeight, 3).fill(palette.fill).stroke({ width: highlighted || onPath ? 2 : 1.5, color });
     }
-    if (!inside(bounds, junction.x, junction.y, 18)) continue;
-    if (married) {
-      if (marriageLabel) continue;
-      drawMarriageMark(marks, junction.x, junction.y, color, joined);
-    } else marks.circle(junction.x, junction.y, 2.5).fill(color);
+    if (inView && inside(bounds, segment.junction.x, segment.junction.y, 18)) {
+      if (segment.married) {
+        if (!segment.marriageLabel) drawMarriageMark(marks, segment.junction.x, segment.junction.y, color, segment.joined);
+      } else marks.circle(segment.junction.x, segment.junction.y, 2.5).fill(color);
+    }
   }
+  edges.stroke({ width: Math.max(2.6, 1 / scale), color: lineColor, alpha: 0.86 });
+  if (hasPathEdges) pathEdges.stroke({ width: Math.max(3.6, 1.55 / scale), color: pathLineColor, alpha: 0.96 });
+  active.stroke({ width: Math.max(3.7, 1.65 / scale), color: accent, alpha: 0.95 });
   for (const [label, { view }] of labels) {
     if (visible.has(label)) continue;
     view.destroy({ children: true });
@@ -276,9 +295,12 @@ export async function createRenderer(host: HTMLElement, actions: {
   const oldConnections = new Container();
   const linkLayers: LinkGraphics[] = [];
   const overviewSource = new CanvasSource({ width: 1, height: 1, resolution, transparent: true });
+  let overviewBitmapW = 1;
+  let overviewBitmapH = 1;
   const overviewTexture = new Texture({ source: overviewSource, dynamic: true });
   const overview = new Sprite(overviewTexture);
   const nameLayouts = new WeakMap<TreeNode, NameLayout>();
+  const fanNameLayouts = new WeakMap<FanWedge, NameLayout>();
   const preview = document.createElement('div');
   preview.className = 'tree-preview';
   preview.hidden = true;
@@ -287,7 +309,10 @@ export async function createRenderer(host: HTMLElement, actions: {
   preview.append(previewName, previewLife);
   host.appendChild(preview);
   let previewNode: TreeNode | undefined;
+  let previewWidth = 0;
+  let previewHeight = 0;
   let hoverPoint: Point | undefined;
+  let canvasRect: DOMRect | undefined;
   const fanLayer = new Container();
   const cards = new Container();
   const world = new Container();
@@ -301,6 +326,7 @@ export async function createRenderer(host: HTMLElement, actions: {
   }
   const portraits = createPortraitCache(refreshWorld);
   const rows = new Map<number, TreeNode[]>();
+  const nodeByKey = new Map<string, TreeNode>();
   let hybridMode = false;
   let rawLayout: Layout | undefined;
   let fan: HybridFan | undefined;
@@ -308,10 +334,13 @@ export async function createRenderer(host: HTMLElement, actions: {
   let segments: Connector[] = [];
   let nodes: TreeNode[] = [];
   let treeBounds: Bounds | undefined;
-  let overviewFrame: PanFrame & { selected: string; coversTree: boolean } | undefined;
+  let overviewFrame: PanFrame & { selected: string; pathSig: string; coversTree: boolean } | undefined;
   let selected = '';
   let selectedNode: TreeNode | undefined;
   let focusKey = '';
+  let pathIds = new Set<string>();
+  let pathKeys = new Set<string>();
+  let pathSig = '';
   let collapsed: Branches = {};
   let camera: Camera = { x: 0, y: 0, scale: 1 };
   let width = 1;
@@ -379,7 +408,7 @@ export async function createRenderer(host: HTMLElement, actions: {
       const { offset, connectors, alpha } = layer;
       view.container.position.set(offset.x, offset.y);
       view.container.alpha = alpha * opacity;
-      drawLinks(connectors, shift(bounds, -offset.x, -offset.y), selected, view, showFoliage, camera.scale);
+      drawLinks(connectors, shift(bounds, -offset.x, -offset.y), selected, pathKeys, view, showFoliage, camera.scale);
     }
   }
 
@@ -431,12 +460,13 @@ export async function createRenderer(host: HTMLElement, actions: {
     if (level !== 'names') {
       drawFadingLinks(bounds, changing, showFoliage);
       connections.alpha = changing?.enterAlpha ?? 1;
-      if (connections.alpha > 0) drawLinks(segments, bounds, selected, links, showFoliage, camera.scale);
+      if (connections.alpha > 0) drawLinks(segments, bounds, selected, pathKeys, links, showFoliage, camera.scale);
       if (fan && intersects(fan.bounds, bounds)) {
-        const fanStyle = `${selected}|${focusKey}|${level}|${outline}`;
+        const fanSelected = selected === focusKey || fan.byKey.has(selected) ? selected : '';
+        const fanStyle = `${fanSelected}|${focusKey}|${level}|${outline}`;
         if (fanView?.style !== fanStyle) {
           fanView?.container.destroy({ children: true });
-          const container = drawHybridFan(fan, selected, focusKey, level, outline);
+          const container = drawHybridFan(fan, fanSelected, focusKey, level, outline);
           fanLayer.addChild(container);
           fanView = { container, style: fanStyle };
         }
@@ -455,15 +485,16 @@ export async function createRenderer(host: HTMLElement, actions: {
         visible.add(node.key);
         const active = node.key === selected;
         const root = node.key === focusKey;
+        const onPath = pathKeys.has(node.key);
         const collapsedFlags = collapsed[node.key] ?? {};
         const portrait = showPortraits && node.portraits ? portraits.pick(node.portraits, visiblePortraits) : undefined;
-        const style = [active, root, level, compactDetails, branchControls, outline, portrait?.uid,
+        const style = [active, root, onPath, level, compactDetails, branchControls, outline, portrait?.uid,
           Object.keys(collapsedFlags).join(',')].join('|');
         let current = views.get(node.key);
         if (current?.style !== style) {
           current?.container.destroy({ children: true });
           const container = drawPersonCard(node, {
-            active, root, level, compactDetails, branchControls, portrait, collapsed: collapsedFlags, outlineWidth: outline,
+            active, root, onPath, level, compactDetails, branchControls, portrait, collapsed: collapsedFlags, outlineWidth: outline,
           });
           cards.addChild(container);
           current = { container, style };
@@ -483,31 +514,40 @@ export async function createRenderer(host: HTMLElement, actions: {
   }
 
   // This label stays in screen coordinates even when a whole branch fits under the pointer.
-  function updatePreview() {
+  function updatePreview(resolvedHit?: TreeNode) {
     const level = zoomLevel(camera.scale);
-    const node = hoverPoint && (level === 'names' || level === 'years') ? hit(hoverPoint)?.node : undefined;
+    const allowPreview = level === 'names' || level === 'years';
+    const node = allowPreview
+      ? (resolvedHit !== undefined ? resolvedHit : (hoverPoint ? hit(hoverPoint)?.node : undefined))
+      : undefined;
     const anchor = node && (fan?.byKey.get(node.key)?.centroid ?? node);
     if (!node || !anchor || !inside(viewport(), anchor.x, anchor.y)) {
       preview.hidden = true;
       return;
     }
-    if (previewNode !== node) {
+    const changed = previewNode !== node;
+    if (changed) {
       previewName.textContent = displayName(node);
       previewLife.textContent = [life(node.birth, node.death), node.birthPlace].filter(Boolean).join(' · ');
       previewNode = node;
     }
+    const wasHidden = preview.hidden;
     preview.hidden = false;
+    if (changed || wasHidden || !previewWidth) {
+      previewWidth = preview.offsetWidth;
+      previewHeight = preview.offsetHeight;
+    }
     const cx = camera.x + anchor.x * camera.scale;
     const cy = camera.y + anchor.y * camera.scale;
     const gap = cardH * camera.scale / 2 + 8;
-    const left = clamp(cx - preview.offsetWidth / 2, 6, width - preview.offsetWidth - 6);
-    const above = cy - gap - preview.offsetHeight;
-    const top = above >= 6 ? above : Math.min(cy + gap, height - preview.offsetHeight - 6);
+    const left = clamp(cx - previewWidth / 2, 6, width - previewWidth - 6);
+    const above = cy - gap - previewHeight;
+    const top = above >= 6 ? above : Math.min(cy + gap, height - previewHeight - 6);
     preview.style.transform = `translate(${Math.round(left)}px, ${Math.round(top)}px)`;
   }
 
   function drawOverview(bounds: Bounds, changing: FocusFrame | undefined, margin: number) {
-    if (!changing && overviewFrame && overviewFrame.selected === selected &&
+    if (!changing && overviewFrame && overviewFrame.selected === selected && overviewFrame.pathSig === pathSig &&
         overviewFrame.width === width && overviewFrame.height === height) {
       const previous = overviewFrame.camera;
       const factor = camera.scale / previous.scale;
@@ -525,7 +565,11 @@ export async function createRenderer(host: HTMLElement, actions: {
     overview.position.set(-margin, -margin);
     const bitmapWidth = width + 2 * margin;
     const bitmapHeight = height + 2 * margin;
-    overviewSource.resize(bitmapWidth, bitmapHeight);
+    if (bitmapWidth !== overviewBitmapW || bitmapHeight !== overviewBitmapH) {
+      overviewSource.resize(bitmapWidth, bitmapHeight);
+      overviewBitmapW = bitmapWidth;
+      overviewBitmapH = bitmapHeight;
+    }
     const context = overviewSource.context2D;
     const x = camera.x + margin;
     const y = camera.y + margin;
@@ -534,6 +578,7 @@ export async function createRenderer(host: HTMLElement, actions: {
     context.clearRect(0, 0, bitmapWidth, bitmapHeight);
     const cardWidth = cardW * scale;
     const cardHeight = cardH * scale;
+    const tinyCards = cardWidth < 6;
     if (changing) {
       for (const { offset, connectors, alpha } of changing.scene.links) {
         drawOverviewLinks(context, connectors, shift(bounds, -offset.x, -offset.y),
@@ -542,37 +587,44 @@ export async function createRenderer(host: HTMLElement, actions: {
     }
     drawOverviewLinks(context, segments, bounds, x, y, scale, changing?.enterAlpha ?? 1);
     context.font = overviewFont;
-    if (fan && intersects(fan.bounds, bounds)) drawOverviewFan(context, fan, selected, x, y, scale, nameLayouts);
+    if (fan && intersects(fan.bounds, bounds)) drawOverviewFan(context, fan, selected, x, y, scale, fanNameLayouts);
 
     visitFrame(bounds, changing, (node, point, alpha) => {
       const palette = generationColors(node.generation);
       const cx = x + point.x * scale;
       const cy = y + point.y * scale;
       const active = node.key === selected;
+      const onPath = !active && pathKeys.has(node.key);
       context.globalAlpha = alpha;
-      context.fillStyle = active ? '#164d45' : cssColor(palette.fill);
-      context.strokeStyle = active ? '#103d38' : cssColor(palette.border);
-      context.lineWidth = Math.min(active ? 1.6 : 0.9, cardWidth / 10);
-      if (node.uncertain) context.setLineDash([3, 2]);
-      context.beginPath();
-      context.roundRect(cx - cardWidth / 2, cy - cardHeight / 2, cardWidth, cardHeight, 14 * scale);
-      context.fill();
-      context.stroke();
-      if (node.uncertain) context.setLineDash([]);
-
-      let layout = nameLayouts.get(node);
-      if (!layout) {
-        layout = fitName(node.name, cardW - 18, cardH - 16, 40, value => context.measureText(value).width);
-        nameLayouts.set(node, layout);
+      context.fillStyle = active ? '#164d45' : onPath ? '#f6e1c0' : cssColor(palette.fill);
+      if (tinyCards && !active && !onPath) {
+        context.fillRect(cx - cardWidth / 2, cy - cardHeight / 2, Math.max(1, cardWidth), Math.max(1, cardHeight));
+      } else {
+        context.strokeStyle = active ? '#103d38' : onPath ? '#c27b26' : cssColor(palette.border);
+        context.lineWidth = Math.min(active || onPath ? 1.6 : 0.9, cardWidth / 10);
+        if (node.uncertain) context.setLineDash([3, 2]);
+        context.beginPath();
+        context.roundRect(cx - cardWidth / 2, cy - cardHeight / 2, cardWidth, cardHeight, 14 * scale);
+        context.fill();
+        context.stroke();
+        if (node.uncertain) context.setLineDash([]);
       }
-      paintName(context, layout, cx, cy, scale, active ? '#ffffff' : '#173832');
+
+      if (cardWidth >= 4) {
+        let layout = nameLayouts.get(node);
+        if (!layout) {
+          layout = fitName(node.name, cardW - 18, cardH - 16, 40, value => context.measureText(value).width);
+          nameLayouts.set(node, layout);
+        }
+        paintName(context, layout, cx, cy, scale, active ? '#ffffff' : '#173832');
+      }
     });
     context.globalAlpha = 1;
     overviewSource.update();
     const view = viewport();
     const coversTree = Boolean(treeBounds && inside(view, treeBounds.left, treeBounds.top) &&
       inside(view, treeBounds.right, treeBounds.bottom));
-    overviewFrame = changing ? undefined : { camera: { ...camera }, width, height, margin, selected, coversTree };
+    overviewFrame = changing ? undefined : { camera: { ...camera }, width, height, margin, selected, pathSig, coversTree };
   }
 
   function schedule() {
@@ -614,7 +666,7 @@ export async function createRenderer(host: HTMLElement, actions: {
   }
 
   function center(key: string, at?: number, scale = Math.max(0.72, camera.scale)) {
-    const node = nodes.find(n => n.key === key);
+    const node = nodeByKey.get(key);
     const target = node ? { x: node.x, y: node.y } : fan?.byKey.get(key)?.centroid;
     if (!target) return;
     setCamera({ scale, x: width / 2 - target.x * scale, y: height / 2 - target.y * scale },
@@ -623,8 +675,12 @@ export async function createRenderer(host: HTMLElement, actions: {
 
   const listener = new AbortController();
   const options = { signal: listener.signal };
+  const getCanvasRect = () => (canvasRect ??= canvas.getBoundingClientRect());
+  const invalidateRect = () => { canvasRect = undefined; };
+  window.addEventListener('scroll', invalidateRect, { ...options, passive: true, capture: true });
+  window.addEventListener('resize', invalidateRect, { ...options, passive: true });
   const point = (event: PointerEvent | WheelEvent) => {
-    const bounds = canvas.getBoundingClientRect();
+    const bounds = getCanvasRect();
     return { x: event.clientX - bounds.left, y: event.clientY - bounds.top };
   };
   const pointers = new Map<number, Point>();
@@ -659,6 +715,7 @@ export async function createRenderer(host: HTMLElement, actions: {
   }, { ...options, passive: false });
   canvas.addEventListener('pointerdown', event => {
     if (event.button !== 0) return;
+    canvasRect = canvas.getBoundingClientRect();
     hoverPoint = undefined;
     preview.hidden = true;
     canvas.setPointerCapture(event.pointerId);
@@ -673,9 +730,10 @@ export async function createRenderer(host: HTMLElement, actions: {
     const before = pointers.get(event.pointerId);
     if (!before) {
       if (!pointers.size) {
-        canvas.style.cursor = hit(next) ? 'pointer' : 'grab';
+        const found = hit(next);
+        canvas.style.cursor = found ? 'pointer' : 'grab';
         hoverPoint = event.pointerType === 'mouse' ? next : undefined;
-        updatePreview();
+        updatePreview(event.pointerType === 'mouse' ? found?.node : undefined);
       }
       return;
     }
@@ -782,6 +840,7 @@ export async function createRenderer(host: HTMLElement, actions: {
   }
 
   const observer = new ResizeObserver(() => {
+    canvasRect = undefined;
     const fitted = fittedCamera();
     const wasFitted = fitted && !motion && !pointers.size &&
       Math.abs(camera.scale - fitted.scale) < 0.00001 &&
@@ -809,6 +868,14 @@ export async function createRenderer(host: HTMLElement, actions: {
   application.renderer.resize(width, height);
   camera.x = width / 2; camera.y = height / 2;
 
+  function rebuildPathKeys() {
+    pathKeys = new Set<string>();
+    if (!pathIds.size) return;
+    for (const node of nodes) {
+      if (pathIds.has(node.id)) pathKeys.add(node.key);
+    }
+  }
+
   function applyScene(layout: Layout, view: 'fit' | 'focus' | 'keep' = 'fit') {
     rawLayout = layout;
     const hybrid = hybridMode ? buildHybridLayout(layout) : { fan: undefined, lowerLayout: layout };
@@ -816,7 +883,7 @@ export async function createRenderer(host: HTMLElement, actions: {
     const now = performance.now();
     const hasPrevious = nodes.length > 0;
     if (view === 'keep') {
-      const node = nodes.find(node => node.key === selected);
+      const node = nodeByKey.get(selected);
       const current = focusFrame(now);
       const before = node && current ? nodePose(node, current) : node;
       const after = routed.nodes.find(node => node.key === selected);
@@ -834,7 +901,10 @@ export async function createRenderer(host: HTMLElement, actions: {
       fanView = undefined;
     }
     nodes = routed.nodes;
-    selectedNode = nodes.find(node => node.key === selected) ?? fan?.byKey.get(selected)?.node;
+    nodeByKey.clear();
+    for (const node of nodes) nodeByKey.set(node.key, node);
+    rebuildPathKeys();
+    selectedNode = nodeByKey.get(selected) ?? fan?.byKey.get(selected)?.node;
     focusKey = nodes[0]?.key ?? '';
     segments = routed.connectors;
     for (const { container } of views.values()) container.destroy({ children: true });
@@ -888,9 +958,48 @@ export async function createRenderer(host: HTMLElement, actions: {
     },
     selection(key: string, flags: Branches) {
       selected = key;
-      selectedNode = nodes.find(node => node.key === key) ?? fan?.byKey.get(key)?.node;
+      selectedNode = nodeByKey.get(key) ?? fan?.byKey.get(key)?.node;
       collapsed = flags;
       refreshWorld();
+    },
+    highlightPath(ids: string[]) {
+      const nextSig = ids.join('|');
+      if (nextSig === pathSig) return;
+      pathSig = nextSig;
+      pathIds = new Set(ids);
+      rebuildPathKeys();
+      overviewFrame = undefined;
+      refreshWorld();
+    },
+    async exportPng(title?: string): Promise<Blob> {
+      // Ensure latest frame is painted before extracting the PixiJS stage.
+      application.render();
+      const extracted = application.renderer.extract.canvas(application.stage) as HTMLCanvasElement;
+      const out = document.createElement('canvas');
+      out.width = Math.max(1, Math.round(width * resolution));
+      out.height = Math.max(1, Math.round(height * resolution));
+      const ctx = out.getContext('2d');
+      if (!ctx) throw new Error('No se pudo preparar la imagen.');
+      const grad = ctx.createLinearGradient(0, 0, out.width * 0.4, out.height);
+      grad.addColorStop(0, '#f0f5eb');
+      grad.addColorStop(0.45, '#fffdf6');
+      grad.addColorStop(1, '#faf4e5');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, out.width, out.height);
+      ctx.drawImage(extracted, 0, 0, out.width, out.height);
+      if (title) {
+        ctx.save();
+        ctx.scale(resolution, resolution);
+        ctx.font = '600 12px "Manrope Variable", system-ui, sans-serif';
+        ctx.fillStyle = 'rgba(22, 56, 49, 0.55)';
+        ctx.textAlign = 'right';
+        ctx.textBaseline = 'bottom';
+        ctx.fillText(`Linaje · ${title}`, width - 16, height - 12);
+        ctx.restore();
+      }
+      return new Promise<Blob>((resolve, reject) => {
+        out.toBlob(blob => blob ? resolve(blob) : reject(new Error('No se pudo generar el PNG.')), 'image/png');
+      });
     },
     destroy() {
       observer.disconnect();

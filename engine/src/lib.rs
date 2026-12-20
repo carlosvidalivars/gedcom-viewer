@@ -1,5 +1,7 @@
 mod gedcom;
 mod graph;
+mod insights;
+mod search;
 
 use serde::Serialize;
 use std::collections::HashMap;
@@ -22,9 +24,11 @@ struct Event {
 struct Person {
     id: String,
     name: String,
+    surname: String,
     nicknames: Vec<String>,
     alternate_names: Vec<String>,
     search: String,
+    rich_search: String,
     sex: String,
     events: Vec<Event>,
     evidence: Evidence,
@@ -183,8 +187,11 @@ impl Tree {
             .collect()
     }
 
-    fn portraits<'a>(&'a self, person: &'a Person) -> Vec<&'a str> {
+    pub(crate) fn portraits<'a>(&'a self, person: &'a Person) -> Vec<&'a str> {
         let links = &person.evidence.media;
+        if links.is_empty() {
+            return Vec::new();
+        }
         let mut paths = Vec::new();
         for primary in [true, false] {
             for attachment in links
@@ -274,17 +281,11 @@ impl Tree {
     }
 
     pub fn search(&self, query: &str, limit: usize) -> String {
-        let normalized = gedcom::normalize(query);
-        let terms: Vec<_> = normalized.split_whitespace().collect();
-        let results: Vec<_> = self
-            .people
-            .iter()
-            .enumerate()
-            .filter(|(_, person)| terms.iter().all(|term| person.search.contains(term)))
-            .take(limit.min(100))
-            .map(|(index, _)| self.label(index))
-            .collect();
-        serde_json::to_string(&results).unwrap()
+        search::search_list(self, query, limit)
+    }
+
+    pub fn search_scoped(&self, query: &str, scope: &str, limit: usize) -> String {
+        search::search_response(self, query, scope, limit)
     }
 
     pub fn details(&self, id: &str) -> Result<String, String> {
@@ -356,5 +357,9 @@ impl Tree {
 
     pub fn ancestor_locations(&self, id: &str) -> Result<String, String> {
         Ok(graph::ancestor_locations(self, self.lookup(id)?))
+    }
+
+    pub fn insights(&self, id: &str) -> Result<String, String> {
+        Ok(insights::compute(self, self.lookup(id)?))
     }
 }

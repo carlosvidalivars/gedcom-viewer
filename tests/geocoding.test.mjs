@@ -30,3 +30,20 @@ test('una respuesta de la capital nunca sustituye a un pueblo desconocido', asyn
   assert.equal(getCachedPlace(place), null);
   assert.equal(getCachedPlace('Aspe, Alicante, España').label, 'Aspe');
 });
+
+test('el municipio incluido en la sede se conserva al quitar el tipo de establecimiento', () => {
+  for (const [place, town] of [
+    ['Registro Civil de Pinoso, Alicante, España', 'Pinoso, Alicante, España'],
+    ["Hospital de Sant Joan d'Alacant, Alicante, España", "Sant Joan d'Alacant, Alicante, España"],
+    ['Registro Civil de Alicante, España', 'Alicante, España'],
+    ['Calle de Aspe, 12, Alicante, España', 'Alicante, España'],
+    ['Calle Mayor, 12, Aspe, Alicante, España', 'Aspe, Alicante, España'],
+    ['Calpe, Alicante, España', 'Calp, Alicante, España'],
+    ['Ibiza, Islas Baleares, España', 'Eivissa, Illes Balears, España'],
+  ]) {
+    const expected = getCachedPlace(town);
+    assert.ok(expected);
+    assert.equal(getCachedPlace(place), expected, place);
+  }
+  assert.equal(getCachedPlace('Monóvar y Alicante, España'), undefined);
+});
