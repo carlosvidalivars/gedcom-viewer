@@ -1447,3 +1447,116 @@ fn card_summary_includes_hidden_children_and_personal_evidence() {
     assert_eq!(card["milestone"]["kind"], "RESI");
     assert_eq!(card["milestone"]["place"], "Lugo");
 }
+
+#[test]
+fn insights_computes_demographics_completeness_timeline_and_audit_issues() {
+    let tree = Tree::parse(DEMO).unwrap();
+    let report = json(&tree.insights("@I1@").unwrap());
+    assert_eq!(report["root"]["id"], "@I1@");
+    assert_eq!(report["summary"]["people"], 15);
+    assert_eq!(report["summary"]["families"], 6);
+    assert_eq!(report["summary"]["uniqueAncestors"], 6);
+    assert_eq!(report["summary"]["maxAncestorGeneration"], 2);
+    assert_eq!(report["completeness"][0]["known"], 2);
+    assert_eq!(report["completeness"][0]["possible"], 2);
+    assert_eq!(report["completeness"][1]["known"], 4);
+    assert_eq!(report["completeness"][1]["possible"], 4);
+    assert!(report["records"]["earliestPerson"]["person"]["id"].is_string());
+    assert!(report["records"]["longestLived"]["person"]["id"].is_string());
+    assert!(report["centuries"].as_array().unwrap().len() >= 2);
+    assert!(!report["timeline"].as_array().unwrap().is_empty());
+    assert!(!report["brickWalls"].as_array().unwrap().is_empty());
+
+    // Audit detection on synthetic anomalies + pedigree collapse
+    let anomalies = "\
+0 HEAD
+1 CHAR UTF-8
+0 @I1@ INDI
+1 NAME Hijo /Prueba/
+1 SEX M
+1 BIRT
+2 DATE 1900
+1 DEAT
+2 DATE 1890
+0 @I2@ INDI
+1 NAME Padre /Prueba/
+1 SEX M
+1 BIRT
+2 DATE 1920
+0 @I3@ INDI
+1 NAME Padre /Prueba/
+1 SEX M
+1 BIRT
+2 DATE 1920
+0 @I4@ INDI
+1 NAME Aislado /Solo/
+1 SEX M
+0 @F1@ FAM
+1 HUSB @I2@
+1 CHIL @I1@
+0 TRLR
+";
+    let bad = Tree::parse(anomalies.as_bytes()).unwrap();
+    let audit = json(&bad.insights("@I1@").unwrap());
+    let codes: Vec<_> = audit["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|issue| issue["code"].as_str().unwrap())
+        .collect();
+    assert!(codes.contains(&"death_before_birth"));
+    assert!(codes.contains(&"child_before_parent"));
+    assert!(codes.contains(&"possible_duplicate"));
+    assert!(codes.contains(&"disconnected"));
+    assert_eq!(audit["summary"]["disconnectedCount"], 2);
+}
+
+#[test]
+fn search_ranks_exact_and_prefix_matches_first_with_life_metadata() {
+    let gedcom = "\
+0 HEAD
+1 CHAR UTF-8
+0 @I1@ INDI
+1 NAME María /Elena Torres/
+1 BIRT
+2 DATE 1920
+2 PLAC Alicante, España
+0 @I2@ INDI
+1 NAME Elena /Romero/
+1 BIRT
+2 DATE 1958
+2 PLAC Valencia, España
+1 DEAT
+2 DATE 2020
+0 TRLR
+";
+    let tree = Tree::parse(gedcom.as_bytes()).unwrap();
+    let results = json(&tree.search("elena", 10));
+    assert_eq!(ids(&results), ["@I2@", "@I1@"]);
+    assert_eq!(results[0]["birth"], "1958");
+    assert_eq!(results[0]["death"], "2020");
+    assert_eq!(results[0]["birthPlace"], "Valencia, España");
+}
+
+#[test]
+fn ancestor_locations_includes_parent_child_migration_links() {
+    let gedcom = "\
+0 HEAD
+1 CHAR UTF-8
+0 @I1@ INDI
+1 NAME Elena /Romero/
+1 BIRT
+2 PLAC Valencia, España
+0 @I2@ INDI
+1 NAME Julián /Romero/
+1 BIRT
+2 PLAC Alicante, España
+0 @F1@ FAM
+1 HUSB @I2@
+1 CHIL @I1@
+0 TRLR
+";
+    let tree = Tree::parse(gedcom.as_bytes()).unwrap();
+    let result = json(&tree.ancestor_locations("@I1@").unwrap());
+    assert_eq!(result["links"], serde_json::json!([["@I2@", "@I1@"]]));
+}

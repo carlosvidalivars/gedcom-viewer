@@ -1,8 +1,5 @@
 use crate::{Attachment, Event, Evidence, Family, Media, MediaTarget, Person, Source, Tree};
-use std::{
-    borrow::Cow,
-    collections::{HashMap, HashSet},
-};
+use std::{borrow::Cow, collections::HashMap};
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 const EVENTS: &[&str] = &[
@@ -312,25 +309,48 @@ fn event_evidence(
 }
 
 pub(crate) fn normalize(value: &str) -> String {
-    value
-        .nfd()
-        .filter(|c| !is_combining_mark(*c))
-        .flat_map(char::to_lowercase)
-        .collect()
+    if value.is_ascii() {
+        return value.to_ascii_lowercase();
+    }
+    let mut out = String::with_capacity(value.len());
+    for c in value.nfd() {
+        if !is_combining_mark(c) {
+            out.extend(c.to_lowercase());
+        }
+    }
+    out
+}
+
+fn push_normalized(out: &mut String, value: &str) {
+    if value.is_empty() {
+        return;
+    }
+    if !out.is_empty() {
+        out.push(' ');
+    }
+    if value.is_ascii() {
+        out.extend(value.bytes().map(|b| (b as char).to_ascii_lowercase()));
+    } else {
+        for c in value.nfd() {
+            if !is_combining_mark(c) {
+                out.extend(c.to_lowercase());
+            }
+        }
+    }
 }
 
 #[derive(Default)]
-struct Links {
-    parents: Vec<String>,
-    uncertain_parents: Vec<String>,
-    unions: Vec<String>,
+struct Links<'a> {
+    parents: Vec<&'a str>,
+    uncertain_parents: Vec<&'a str>,
+    unions: Vec<&'a str>,
 }
 
-fn record(
+fn record<'a>(
     tree: &mut Tree,
-    records: &[Line<'_>],
-    people_links: &mut Vec<Links>,
-    family_links: &mut Vec<Links>,
+    records: &[Line<'a>],
+    people_links: &mut Vec<Links<'a>>,
+    family_links: &mut Vec<Links<'a>>,
 ) {
     let Some((header, lines)) = records.split_first() else {
         return;
@@ -354,7 +374,19 @@ fn record(
             for (line, children) in sections(lines, 1) {
                 match line.tag {
                     "NAME" => {
-                        let display = continued(line.value, children, 2).replace('/', " ");
+                        let raw_name = continued(line.value, children, 2);
+                        if person.surname.is_empty() {
+                            if let Some((_, after)) = raw_name.split_once('/') {
+                                if let Some((sur, _)) = after.split_once('/') {
+                                    let cleaned =
+                                        sur.split_whitespace().collect::<Vec<_>>().join(" ");
+                                    if !cleaned.is_empty() {
+                                        person.surname = cleaned;
+                                    }
+                                }
+                            }
+                        }
+                        let display = raw_name.replace('/', " ");
                         let display = display.split_whitespace().collect::<Vec<_>>().join(" ");
                         if person.name.is_empty() {
                             person.name.clone_from(&display);
@@ -372,7 +404,7 @@ fn record(
                     "NICK" => nickname(line.value, children, 2, &mut person.nicknames),
                     "SEX" => person.sex = line.value.to_owned(),
                     "FAMC" => {
-                        links.parents.push(line.value.to_owned());
+                        links.parents.push(line.value);
                         let stat = field(children, 2, "STAT");
                         let mut famc_evidence = Evidence::default();
                         for (detail, nested) in sections(children, 2) {
@@ -384,10 +416,10 @@ fn record(
                             || stat.eq_ignore_ascii_case("disproven")
                             || Tree::is_uncertain(&famc_evidence)
                         {
-                            push_unique(&mut links.uncertain_parents, line.value.to_owned());
+                            push_unique(&mut links.uncertain_parents, line.value);
                         }
                     }
-                    "FAMS" => links.unions.push(line.value.to_owned()),
+                    "FAMS" => links.unions.push(line.value),
                     "OBJE" => attachment(line, children, &mut person.evidence.media, true),
                     tag if EVENTS.contains(&tag) => {
                         event_evidence(line, children, &mut person.events, &mut person.evidence);
@@ -398,12 +430,16 @@ fn record(
             if person.name.is_empty() {
                 person.name = "Nombre desconocido".into();
             }
-            person.search = normalize(&format!(
-                "{id} {} {} {}",
-                person.name,
-                person.alternate_names.join(" "),
-                person.nicknames.join(" ")
-            ));
+            let mut search = String::with_capacity(id.len() + person.name.len() + 2);
+            push_normalized(&mut search, id);
+            push_normalized(&mut search, &person.name);
+            for alt in &person.alternate_names {
+                push_normalized(&mut search, alt);
+            }
+            for nick in &person.nicknames {
+                push_normalized(&mut search, nick);
+            }
+            person.search = search;
             tree.person_index.insert(id.into(), tree.people.len());
             tree.people.push(person);
             people_links.push(links);
@@ -416,8 +452,8 @@ fn record(
             let mut links = Links::default();
             for (line, children) in sections(lines, 1) {
                 match line.tag {
-                    "HUSB" | "WIFE" => links.unions.push(line.value.to_owned()),
-                    "CHIL" => links.parents.push(line.value.to_owned()),
+                    "HUSB" | "WIFE" => links.unions.push(line.value),
+                    "CHIL" => links.parents.push(line.value),
                     tag if EVENTS.contains(&tag) => {
                         event_evidence(line, children, &mut family.events, &mut family.evidence);
                     }
@@ -498,10 +534,16 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Tree, String> {
     if content.trim().is_empty() {
         return Err("El archivo está vacío.".into());
     }
-    let mut tree = Tree::default();
-    let mut people_links = Vec::new();
-    let mut family_links = Vec::new();
-    let mut records = Vec::new();
+    let est_people = (content.len() / 220).min(100_000);
+    let mut tree = Tree {
+        people: Vec::with_capacity(est_people),
+        families: Vec::with_capacity(est_people / 2),
+        person_index: HashMap::with_capacity(est_people),
+        ..Default::default()
+    };
+    let mut people_links = Vec::with_capacity(est_people);
+    let mut family_links = Vec::with_capacity(est_people / 2);
+    let mut records = Vec::with_capacity(32);
     let mut header = false;
     let mut trailer = false;
     let mut previous_level = 0_usize;
@@ -538,22 +580,23 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Tree, String> {
     }
 
     let mut family_index = HashMap::with_capacity(tree.families.len());
-    let mut memberships = HashSet::new();
     let parsed_families = std::mem::take(&mut tree.families);
+    tree.families.reserve(parsed_families.len());
     for (family, links) in parsed_families.into_iter().zip(family_links) {
-        let family_id = family.id.clone();
         let i = tree.families.len();
-        if family_index.contains_key(&family_id) {
-            tree.warn(format!("Identificador de familia duplicado: {family_id}."));
+        if family_index.contains_key(&family.id) {
+            let dup = family.id;
+            tree.warn(format!("Identificador de familia duplicado: {dup}."));
             continue;
         }
-        family_index.insert(family_id.clone(), i);
+        family_index.insert(family.id.clone(), i);
         tree.families.push(family);
         for (ids, adult) in [(links.unions, true), (links.parents, false)] {
             for id in ids {
-                if let Some(&p) = tree.person_index.get(&id) {
-                    link(&mut tree, &mut memberships, i, p, adult);
+                if let Some(&p) = tree.person_index.get(id) {
+                    link(&mut tree, i, p, adult);
                 } else {
+                    let family_id = tree.families[i].id.clone();
                     tree.warn(format!(
                         "{family_id} hace referencia a una persona desconocida: {id}."
                     ));
@@ -564,18 +607,18 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Tree, String> {
     for (p, links) in people_links.into_iter().enumerate() {
         for (ids, adult) in [(links.unions, true), (links.parents, false)] {
             for id in ids {
-                if let Some(&f) = family_index.get(&id) {
-                    link(&mut tree, &mut memberships, f, p, adult);
+                if let Some(&f) = family_index.get(id) {
+                    link(&mut tree, f, p, adult);
                 } else {
+                    let person_id = tree.people[p].id.clone();
                     tree.warn(format!(
-                        "{} hace referencia a una familia desconocida: {id}.",
-                        tree.people[p].id
+                        "{person_id} hace referencia a una familia desconocida: {id}."
                     ));
                 }
             }
         }
         for id in links.uncertain_parents {
-            if let Some(&f) = family_index.get(&id) {
+            if let Some(&f) = family_index.get(id) {
                 push_unique(&mut tree.people[p].uncertain_parents, f);
             }
         }
@@ -591,22 +634,19 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Tree, String> {
     Ok(tree)
 }
 
-fn link(
-    tree: &mut Tree,
-    memberships: &mut HashSet<(usize, usize, bool)>,
-    f: usize,
-    p: usize,
-    adult: bool,
-) {
-    if !memberships.insert((f, p, adult)) {
-        return;
-    }
+fn link(tree: &mut Tree, f: usize, p: usize, adult: bool) {
     let family = &mut tree.families[f];
     let person = &mut tree.people[p];
     if adult {
+        if family.adults.contains(&p) {
+            return;
+        }
         family.adults.push(p);
         person.unions.push(f);
     } else {
+        if family.children.contains(&p) {
+            return;
+        }
         family.children.push(p);
         person.parents.push(f);
     }

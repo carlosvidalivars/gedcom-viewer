@@ -1,10 +1,10 @@
 mod arrangement;
-mod birth_order;
+pub(crate) mod birth_order;
 mod branches;
 
 use crate::Tree;
 use serde::Serialize;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 
 use branches::Branches;
 
@@ -176,12 +176,21 @@ pub(crate) fn layout(
                 death: death.map_or("", |event| event.date.as_str()),
                 death_place: death.map_or("", |event| event.place.as_str()),
                 occupation: occupation.map_or("", |event| event.value.as_str()),
-                child_count: p
-                    .unions
-                    .iter()
-                    .flat_map(|&f| tree.families[f].children.iter())
-                    .collect::<HashSet<_>>()
-                    .len(),
+                child_count: match p.unions.as_slice() {
+                    [] => 0,
+                    &[f] => tree.families[f].children.len(),
+                    unions => {
+                        let mut seen = Vec::new();
+                        for &f in unions {
+                            for &c in &tree.families[f].children {
+                                if !seen.contains(&c) {
+                                    seen.push(c);
+                                }
+                            }
+                        }
+                        seen.len()
+                    }
+                },
                 source_count: p.evidence.source_ids.len(),
                 note_count: p.evidence.notes.len(),
                 milestone: p.events.iter().find(|event| {
@@ -220,13 +229,15 @@ struct Step<'a> {
     nicknames: &'a Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     alternate_names: &'a Vec<String>,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    sex: &'a str,
     relation: &'static str,
 }
 
 pub(crate) fn kinship(tree: &Tree, from: usize, to: usize) -> String {
     let mut queue = VecDeque::from([from]);
     let mut previous = vec![None; tree.people.len()];
-    let mut visited = HashSet::new();
+    let mut visited = vec![[false; 2]; tree.families.len()];
     previous[from] = Some((from, "Inicio"));
     while let Some(p) = queue.pop_front() {
         if p == to {
@@ -234,10 +245,12 @@ pub(crate) fn kinship(tree: &Tree, from: usize, to: usize) -> String {
         }
         let person = &tree.people[p];
         for (as_adult, links) in [(false, &person.parents), (true, &person.unions)] {
+            let slot = usize::from(as_adult);
             for &f in links {
-                if !visited.insert((f, as_adult)) {
+                if visited[f][slot] {
                     continue;
                 }
+                visited[f][slot] = true;
                 let family = &tree.families[f];
                 let groups = if as_adult {
                     [(&family.adults, "Pareja"), (&family.children, "Hijo/a")]
@@ -270,6 +283,7 @@ pub(crate) fn kinship(tree: &Tree, from: usize, to: usize) -> String {
                 name: &p.name,
                 nicknames: &p.nicknames,
                 alternate_names: &p.alternate_names,
+                sex: &p.sex,
                 relation,
             });
             if current == from {
@@ -316,10 +330,14 @@ struct AncestorLocations<'a> {
     root: crate::PersonLabel<'a>,
     total_ancestors: usize,
     people: Vec<AncestorLocation<'a>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    links: Vec<(&'a str, &'a str)>,
 }
 
 pub(crate) fn ancestor_locations(tree: &Tree, root: usize) -> String {
     let mut visited = vec![false; tree.people.len()];
+    let mut has_places = vec![false; tree.people.len()];
+    let mut raw_links: Vec<(usize, usize)> = Vec::new();
     let mut queue = VecDeque::from([(root, 0usize)]);
     visited[root] = true;
     let mut total_ancestors = 0usize;
@@ -368,6 +386,7 @@ pub(crate) fn ancestor_locations(tree: &Tree, root: usize) -> String {
         }
 
         if !places.is_empty() {
+            has_places[idx] = true;
             let birth = person
                 .events
                 .iter()
@@ -393,6 +412,7 @@ pub(crate) fn ancestor_locations(tree: &Tree, root: usize) -> String {
 
         for &family_idx in &person.parents {
             for &parent_idx in &tree.families[family_idx].adults {
+                raw_links.push((parent_idx, idx));
                 if !visited[parent_idx] {
                     visited[parent_idx] = true;
                     queue.push_back((parent_idx, generation + 1));
@@ -401,10 +421,17 @@ pub(crate) fn ancestor_locations(tree: &Tree, root: usize) -> String {
         }
     }
 
+    let links: Vec<(&str, &str)> = raw_links
+        .into_iter()
+        .filter(|&(parent, child)| has_places[parent] && has_places[child])
+        .map(|(parent, child)| (tree.people[parent].id.as_str(), tree.people[child].id.as_str()))
+        .collect();
+
     serde_json::to_string(&AncestorLocations {
         root: tree.label(root),
         total_ancestors,
         people,
+        links,
     })
     .unwrap()
 }
