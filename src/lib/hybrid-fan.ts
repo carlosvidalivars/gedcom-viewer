@@ -1,8 +1,9 @@
 import { BitmapText, CanvasTextMetrics, Container, Graphics, Text, TextStyle } from 'pixi.js';
 import { displayName, life, marriageLocality } from './format';
-import { accent, cardH, cardOutlineBaseWidth, cardOutlineColor, displayFontFamily, generationColors } from './person-card';
-import { fitName, paintName, type NameLayout } from './name-layout';
-import type { CardLevel } from './zoom';
+import { accent, cardH, displayFontFamily, generationColors } from './person-card';
+import { fitName } from './name-layout';
+import { sectorAt, sectorBounds } from './fan-geometry';
+import type { CardLevel, ZoomLevel } from './zoom';
 import type { Bounds, Point } from './tree-routing';
 import type { Layout, TreeNode } from './types';
 
@@ -28,7 +29,7 @@ export type HybridFan = {
   stemBottomY: number;
   innerRadius: number;
   outerRadius: number;
-  wedges: FanWedge[];
+  rings: FanWedge[][];
   byKey: Map<string, FanWedge>;
   bounds: Bounds;
 };
@@ -129,7 +130,8 @@ export function buildHybridLayout(layout: Layout): { fan?: HybridFan; lowerLayou
       const node = layout.nodes[parentIdx];
       const level = Math.max(1, -node.generation);
       const start = a0 + i * step;
-      const end = start + step;
+      // Use exactly the same boundary for adjacent sectors and their children.
+      const end = i === valid.length - 1 ? a1 : a0 + (i + 1) * step;
       rawWedges.push({ node, level, startAngle: start, endAngle: end });
       if (level > maxLevel) maxLevel = level;
       path.add(parentIdx);
@@ -159,7 +161,7 @@ export function buildHybridLayout(layout: Layout): { fan?: HybridFan; lowerLayou
   const stemBottomY = focus.y - cardH / 2;
   const cx = focus.x;
   const cy = stemBottomY - 22;
-  const wedges: FanWedge[] = [];
+  const rings = new Map<number, FanWedge[]>();
   const byKey = new Map<string, FanWedge>();
 
   for (const raw of rawWedges) {
@@ -180,7 +182,9 @@ export function buildHybridLayout(layout: Layout): { fan?: HybridFan; lowerLayou
         y: cy + rMid * Math.sin(midAngle),
       },
     };
-    wedges.push(wedge);
+    const ring = rings.get(raw.level) ?? [];
+    ring.push(wedge);
+    rings.set(raw.level, ring);
     byKey.set(raw.node.key, wedge);
   }
 
@@ -190,7 +194,7 @@ export function buildHybridLayout(layout: Layout): { fan?: HybridFan; lowerLayou
     stemBottomY,
     innerRadius,
     outerRadius: radius,
-    wedges,
+    rings: [...rings.values()].sort((a, b) => a[0].level - b[0].level),
     byKey,
     bounds: {
       left: cx - radius - 8,
@@ -241,208 +245,229 @@ function traceWedge(graphics: Graphics, cx: number, cy: number, w: FanWedge) {
     .closePath();
 }
 
-export function drawHybridFan(
-  fan: HybridFan,
-  selected: string,
-  focusKey: string,
-  labelLevel: CardLevel,
-  outlineWidth = cardOutlineBaseWidth,
-): Container {
-  const root = new Container();
-  const stem = new Graphics();
-  const shapes = new Graphics();
-  const highlight = new Graphics();
-  const labels = new Container();
-  root.addChild(stem, shapes, highlight, labels);
-
-  const stemHighlighted = selected === focusKey || fan.byKey.has(selected);
-  const stemColor = stemHighlighted ? accent : lineColor;
-  const stemTopY = fan.cy - fan.innerRadius;
-  stem
-    .moveTo(fan.cx, fan.stemBottomY)
-    .lineTo(fan.cx, stemTopY)
-    .stroke({ width: stemHighlighted ? 3.7 : 2.6, color: stemColor, alpha: 0.9 });
-  stem.circle(fan.cx, stemTopY, 3).fill(stemColor);
-
-  let selectedWedge: FanWedge | undefined;
-  const fontScale = labelFontScale[labelLevel];
-
-  for (const w of fan.wedges) {
-    const palette = generationColors(w.node.generation);
-    traceWedge(shapes, fan.cx, fan.cy, w);
-    shapes.fill(palette.fill);
-    shapes.stroke({ width: outlineWidth, color: cardOutlineColor(w.node.generation) });
-
-    if (w.node.key === selected) {
-      selectedWedge = w;
-    }
-
-    const rMid = (w.rInner + w.rOuter) / 2;
-    const dAngle = w.endAngle - w.startAngle;
-    const arcLen = rMid * dAngle;
-    const radialLen = w.rOuter - w.rInner;
-    const tangential = arcLen >= radialLen * 0.85;
-
-    const name = labelLevel === 'years' ? w.node.name : displayName(w.node);
-    const years = life(w.node.birth, w.node.death);
-    const birthplace = labelLevel !== 'years' ? marriageLocality(w.node.birthPlace) : '';
-
-    if (tangential) {
-      const innerChord = (w.rInner + radialLen * 0.28) * dAngle;
-      const maxW = Math.max(24, innerChord - 18);
-      if (maxW < 26) continue;
-      const base = maxW >= 140 ? 17 : maxW >= 90 ? 14 : 12;
-      const fontSize = Math.max(9, Math.round(base * fontScale));
-      const nameFont = getStyle(fontSize, '700');
-      const availableH = radialLen - 10;
-      const { lines, scale } = fitName(name, maxW, availableH, fontSize + 4, value => measure(value, nameFont), 3);
-      const lineH = (fontSize + 4) * scale;
-      const yearsFont = getStyle(Math.max(9, Math.min(13, fontSize - 4)), '500');
-      const trimmedYears = years && measure(years, yearsFont) <= maxW ? years : '';
-      const localityFont = getStyle(Math.max(9, Math.min(12, fontSize - 5)), '500');
-      const trimmedBirthplace = birthplace && measure(birthplace, localityFont) <= maxW ? birthplace : '';
-      const nameH = lines.length * lineH;
-      const includeYears = Boolean(trimmedYears) && nameH + 16 <= availableH;
-      const includeBirthplace = Boolean(trimmedBirthplace) && nameH + (includeYears ? 16 : 0) + 15 <= availableH;
-
-      const totalH = nameH + (includeYears ? 16 : 0) + (includeBirthplace ? 15 : 0);
-      const group = new Container();
-      group.position.set(w.centroid.x, w.centroid.y);
-      group.rotation = w.midAngle + Math.PI / 2;
-
-      let yCursor = -totalH / 2 + lineH / 2;
-      for (const line of lines) {
-        const label = makeText(line, nameFont, palette.ink);
-        label.scale.set(scale);
-        label.position.set(0, yCursor);
-        group.addChild(label);
-        yCursor += lineH;
-      }
-      if (includeYears) {
-        const yearsLabel = makeText(trimmedYears, yearsFont, mutedColor);
-        yearsLabel.position.set(0, yCursor + 2);
-        group.addChild(yearsLabel);
-        yCursor += 16;
-      }
-      if (includeBirthplace) {
-        const localityLabel = makeText(trimmedBirthplace, localityFont, mutedColor);
-        localityLabel.position.set(0, yCursor + 2);
-        group.addChild(localityLabel);
-      }
-
-      labels.addChild(group);
-    } else {
-      const maxW = radialLen - 16;
-      const base = Math.max(9, Math.min(14, Math.floor(arcLen * 0.5)));
-      const fontSize = Math.min(16, Math.max(9, Math.round(base * fontScale)));
-      const nameFont = getStyle(fontSize, '700');
-      const { lines, scale } = fitName(name, maxW, arcLen * 0.8, fontSize + 2, value => measure(value, nameFont), 3);
-      const yearsFont = getStyle(Math.max(9, fontSize - 2), '500');
-      const trimmedYears = years && measure(years, yearsFont) <= maxW ? years : '';
-      const localityFont = getStyle(Math.max(9, fontSize - 3), '500');
-      const trimmedBirthplace = birthplace && measure(birthplace, localityFont) <= maxW ? birthplace : '';
-      const blockH = fontSize + 2;
-      const nameH = blockH * lines.length * scale;
-      const includeYears = Boolean(trimmedYears) && arcLen >= nameH + blockH + 4;
-      const includeBirthplace = Boolean(trimmedBirthplace) && arcLen >= nameH + blockH * (includeYears ? 2 : 1) + 6;
-
-      const totalH = nameH + blockH * ((includeYears ? 1 : 0) + (includeBirthplace ? 1 : 0));
-      const group = new Container();
-      group.position.set(w.centroid.x, w.centroid.y);
-      group.rotation = w.midAngle > -Math.PI / 2 ? w.midAngle : w.midAngle + Math.PI;
-
-      let yCursor = -totalH / 2;
-      for (const line of lines) {
-        const nameLabel = makeText(line, nameFont, palette.ink);
-        nameLabel.scale.set(scale);
-        nameLabel.position.set(0, yCursor + blockH * scale / 2);
-        group.addChild(nameLabel);
-        yCursor += blockH * scale;
-      }
-      yCursor += blockH / 2;
-      if (includeYears) {
-        const yearsLabel = makeText(trimmedYears, yearsFont, mutedColor);
-        yearsLabel.position.set(0, yCursor);
-        group.addChild(yearsLabel);
-        yCursor += blockH;
-      }
-      if (includeBirthplace) {
-        const localityLabel = makeText(trimmedBirthplace, localityFont, mutedColor);
-        localityLabel.position.set(0, yCursor);
-        group.addChild(localityLabel);
-      }
-
-      labels.addChild(group);
-    }
-  }
-
-  if (selectedWedge) {
-    traceWedge(highlight, fan.cx, fan.cy, selectedWedge);
-    highlight.stroke({ width: Math.max(3, outlineWidth * 1.8), color: accent });
-  }
-
-  return root;
-}
-
-const cssColor = (color: number) => `#${color.toString(16).padStart(6, '0')}`;
-
-export function drawOverviewFan(
-  context: CanvasRenderingContext2D,
-  fan: HybridFan,
-  selected: string,
-  x: number,
-  y: number,
-  scale: number,
-  layouts: WeakMap<FanWedge, NameLayout>,
-) {
-  context.save();
-  context.globalAlpha = 1;
-  context.beginPath();
-  context.moveTo(x + fan.cx * scale, y + fan.stemBottomY * scale);
-  context.lineTo(x + fan.cx * scale, y + (fan.cy - fan.innerRadius) * scale);
-  context.strokeStyle = cssColor(lineColor);
-  context.lineWidth = Math.max(0.6, 1.5 * scale);
-  context.stroke();
-
-  const cx = x + fan.cx * scale;
-  const cy = y + fan.cy * scale;
-  let selectedWedge: FanWedge | undefined;
-
-  for (const w of fan.wedges) {
-    const palette = generationColors(w.node.generation);
-    context.beginPath();
-    context.arc(cx, cy, w.rOuter * scale, w.startAngle, w.endAngle, false);
-    context.arc(cx, cy, w.rInner * scale, w.endAngle, w.startAngle, true);
-    context.closePath();
-    context.fillStyle = cssColor(palette.fill);
-    context.fill();
-    context.strokeStyle = cssColor(cardOutlineColor(w.node.generation));
-    context.lineWidth = Math.max(0.85, 1.2 * scale);
-    context.stroke();
+function drawLabel(labels: Container, w: FanWedge, labelLevel: ZoomLevel) {
+  const palette = generationColors(w.node.generation);
+  if (labelLevel === 'names') {
     const radial = w.rOuter - w.rInner;
     const arc = (w.rInner + radial * 0.34) * (w.endAngle - w.startAngle);
     const across = arc >= radial * 0.85;
-    let layout = layouts.get(w);
-    if (!layout) {
-      layout = fitName(w.node.name, across ? arc * 0.92 : radial - 10, across ? radial - 12 : arc * 0.92,
-        40, value => context.measureText(value).width);
-      layouts.set(w, layout);
+    const font = getStyle(40, '700');
+    const layout = fitName(w.node.name, across ? arc * 0.92 : radial - 10, across ? radial - 12 : arc * 0.92,
+      40, value => measure(value, font));
+    const group = new Container();
+    group.position.set(w.centroid.x, w.centroid.y);
+    group.rotation = across ? w.midAngle + Math.PI / 2 : w.midAngle + (w.midAngle < -Math.PI / 2 ? Math.PI : 0);
+    group.scale.set(layout.scale);
+    layout.lines.forEach((line, i) => {
+      const label = makeText(line, font, 0x173832);
+      label.position.y = (i - (layout.lines.length - 1) / 2) * 40 + 3;
+      group.addChild(label);
+    });
+    labels.addChild(group);
+    return;
+  }
+  const fontScale = labelFontScale[labelLevel];
+  const rMid = (w.rInner + w.rOuter) / 2;
+  const dAngle = w.endAngle - w.startAngle;
+  const arcLen = rMid * dAngle;
+  const radialLen = w.rOuter - w.rInner;
+  const tangential = arcLen >= radialLen * 0.85;
+
+  const name = labelLevel === 'years' ? w.node.name : displayName(w.node);
+  const years = life(w.node.birth, w.node.death);
+  const birthplace = labelLevel !== 'years' ? marriageLocality(w.node.birthPlace) : '';
+
+  if (tangential) {
+    const innerChord = (w.rInner + radialLen * 0.28) * dAngle;
+    const maxW = Math.max(24, innerChord - 18);
+    if (maxW < 26) return;
+    const base = maxW >= 140 ? 17 : maxW >= 90 ? 14 : 12;
+    const fontSize = Math.max(9, Math.round(base * fontScale));
+    const nameFont = getStyle(fontSize, '700');
+    const availableH = radialLen - 10;
+    const { lines, scale } = fitName(name, maxW, availableH, fontSize + 4, value => measure(value, nameFont), 3);
+    const lineH = (fontSize + 4) * scale;
+    const yearsFont = getStyle(Math.max(9, Math.min(13, fontSize - 4)), '500');
+    const trimmedYears = years && measure(years, yearsFont) <= maxW ? years : '';
+    const localityFont = getStyle(Math.max(9, Math.min(12, fontSize - 5)), '500');
+    const trimmedBirthplace = birthplace && measure(birthplace, localityFont) <= maxW ? birthplace : '';
+    const nameH = lines.length * lineH;
+    const includeYears = Boolean(trimmedYears) && nameH + 16 <= availableH;
+    const includeBirthplace = Boolean(trimmedBirthplace) && nameH + (includeYears ? 16 : 0) + 15 <= availableH;
+
+    const totalH = nameH + (includeYears ? 16 : 0) + (includeBirthplace ? 15 : 0);
+    const group = new Container();
+    group.position.set(w.centroid.x, w.centroid.y);
+    group.rotation = w.midAngle + Math.PI / 2;
+
+    let yCursor = -totalH / 2 + lineH / 2;
+    for (const line of lines) {
+      const label = makeText(line, nameFont, palette.ink);
+      label.scale.set(scale);
+      label.position.set(0, yCursor);
+      group.addChild(label);
+      yCursor += lineH;
     }
-    const rotation = across ? w.midAngle + Math.PI / 2 : w.midAngle + (w.midAngle < -Math.PI / 2 ? Math.PI : 0);
-    paintName(context, layout, x + w.centroid.x * scale, y + w.centroid.y * scale, scale, '#173832', rotation);
-    if (w.node.key === selected) selectedWedge = w;
+    if (includeYears) {
+      const yearsLabel = makeText(trimmedYears, yearsFont, mutedColor);
+      yearsLabel.position.set(0, yCursor + 2);
+      group.addChild(yearsLabel);
+      yCursor += 16;
+    }
+    if (includeBirthplace) {
+      const localityLabel = makeText(trimmedBirthplace, localityFont, mutedColor);
+      localityLabel.position.set(0, yCursor + 2);
+      group.addChild(localityLabel);
+    }
+
+    labels.addChild(group);
+  } else {
+    const maxW = radialLen - 16;
+    const base = Math.max(9, Math.min(14, Math.floor(arcLen * 0.5)));
+    const fontSize = Math.min(16, Math.max(9, Math.round(base * fontScale)));
+    const nameFont = getStyle(fontSize, '700');
+    const { lines, scale } = fitName(name, maxW, arcLen * 0.8, fontSize + 2, value => measure(value, nameFont), 3);
+    const yearsFont = getStyle(Math.max(9, fontSize - 2), '500');
+    const trimmedYears = years && measure(years, yearsFont) <= maxW ? years : '';
+    const localityFont = getStyle(Math.max(9, fontSize - 3), '500');
+    const trimmedBirthplace = birthplace && measure(birthplace, localityFont) <= maxW ? birthplace : '';
+    const blockH = fontSize + 2;
+    const nameH = blockH * lines.length * scale;
+    const includeYears = Boolean(trimmedYears) && arcLen >= nameH + blockH + 4;
+    const includeBirthplace = Boolean(trimmedBirthplace) && arcLen >= nameH + blockH * (includeYears ? 2 : 1) + 6;
+
+    const totalH = nameH + blockH * ((includeYears ? 1 : 0) + (includeBirthplace ? 1 : 0));
+    const group = new Container();
+    group.position.set(w.centroid.x, w.centroid.y);
+    group.rotation = w.midAngle > -Math.PI / 2 ? w.midAngle : w.midAngle + Math.PI;
+
+    let yCursor = -totalH / 2;
+    for (const line of lines) {
+      const nameLabel = makeText(line, nameFont, palette.ink);
+      nameLabel.scale.set(scale);
+      nameLabel.position.set(0, yCursor + blockH * scale / 2);
+      group.addChild(nameLabel);
+      yCursor += blockH * scale;
+    }
+    yCursor += blockH / 2;
+    if (includeYears) {
+      const yearsLabel = makeText(trimmedYears, yearsFont, mutedColor);
+      yearsLabel.position.set(0, yCursor);
+      group.addChild(yearsLabel);
+      yCursor += blockH;
+    }
+    if (includeBirthplace) {
+      const localityLabel = makeText(trimmedBirthplace, localityFont, mutedColor);
+      localityLabel.position.set(0, yCursor);
+      group.addChild(localityLabel);
+    }
+
+    labels.addChild(group);
+  }
+}
+
+// Adjacent sectors share their arcs. Trace each continuous band once and add
+// the radial separators as one stroke, leaving gaps in incomplete rings intact.
+function drawBands(shapes: Graphics, fan: HybridFan, width: number) {
+  shapes.clear();
+  for (const ring of fan.rings) {
+    const palette = generationColors(ring[0].node.generation);
+    const stroke = { width, color: palette.border };
+    // When every separator overlaps the next, the band is solid at this scale.
+    const solid = ring.every(w => w.rOuter * (w.endAngle - w.startAngle) <= width);
+    for (let first = 0; first < ring.length;) {
+      const start = ring[first];
+      let last = first;
+      while (last + 1 < ring.length && ring[last].endAngle === ring[last + 1].startAngle) last++;
+      traceWedge(shapes, fan.cx, fan.cy, { ...start, endAngle: ring[last].endAngle });
+      shapes.fill(solid ? palette.border : palette.fill).stroke(stroke);
+      first = last + 1;
+    }
+    if (solid) continue;
+    let separators = false;
+    for (let i = 1; i < ring.length; i++) {
+      const { startAngle, rInner, rOuter } = ring[i];
+      if (ring[i - 1].endAngle !== startAngle) continue;
+      const x = Math.cos(startAngle);
+      const y = Math.sin(startAngle);
+      shapes.moveTo(fan.cx + rInner * x, fan.cy + rInner * y).lineTo(fan.cx + rOuter * x, fan.cy + rOuter * y);
+      separators = true;
+    }
+    if (separators) shapes.stroke(stroke);
+  }
+}
+
+const labelsPerFrame = 48;
+type LabelBatch = {
+  maxArc: number;
+  wedges: FanWedge[];
+  bounds: Bounds;
+  view?: Container;
+  level?: ZoomLevel;
+};
+
+export function createFanView(fan: HybridFan, focusKey: string) {
+  const container = new Container({ isRenderGroup: true });
+  const shapes = new Graphics();
+  const highlight = new Graphics();
+  container.addChild(shapes, highlight);
+  const batches: LabelBatch[] = [];
+  for (const ring of fan.rings) {
+    for (let i = 0; i < ring.length; i += labelsPerFrame) {
+      const wedges = ring.slice(i, i + labelsPerFrame);
+      const bounds = sectorBounds(fan.cx, fan.cy, { ...wedges[0], endAngle: wedges[wedges.length - 1].endAngle });
+      const maxArc = Math.max(...wedges.map(w => w.rOuter * (w.endAngle - w.startAngle)));
+      batches.push({ wedges, bounds, maxArc });
+    }
   }
 
-  if (selectedWedge) {
-    context.beginPath();
-    context.arc(cx, cy, selectedWedge.rOuter * scale, selectedWedge.startAngle, selectedWedge.endAngle, false);
-    context.arc(cx, cy, selectedWedge.rInner * scale, selectedWedge.endAngle, selectedWedge.startAngle, true);
-    context.closePath();
-    context.strokeStyle = cssColor(accent);
-    context.lineWidth = Math.max(1.2, 2.5 * scale);
-    context.stroke();
+  let previousWidth = 0;
+  let previousSelection: string | undefined;
+  function update(bounds: Bounds, selected: string, level: ZoomLevel, width: number, scale: number, exporting: boolean) {
+    if (width !== previousWidth) drawBands(shapes, fan, width);
+    if (width !== previousWidth || selected !== previousSelection) {
+      highlight.clear();
+      const active = fan.byKey.get(selected);
+      const stemHighlighted = selected === focusKey || active;
+      const stemColor = stemHighlighted ? accent : lineColor;
+      const stemTopY = fan.cy - fan.innerRadius;
+      highlight.moveTo(fan.cx, fan.stemBottomY).lineTo(fan.cx, stemTopY)
+        .stroke({ width: stemHighlighted ? 3.7 : 2.6, color: stemColor, alpha: 0.9 });
+      highlight.circle(fan.cx, stemTopY, 3).fill(stemColor);
+      if (active) {
+        traceWedge(highlight, fan.cx, fan.cy, active);
+        highlight.stroke({ width: Math.max(3, width * 1.8), color: accent });
+      }
+      previousSelection = selected;
+      previousWidth = width;
+    }
+
+    // Keep already drawn labels while crossing a zoom threshold. Fill newly
+    // exposed areas before replacing text that is merely at a different detail.
+    const missing: LabelBatch[] = [];
+    const stale: LabelBatch[] = [];
+    for (const batch of batches) {
+      const b = batch.bounds;
+      const visible = exporting || (batch.maxArc * scale >= 1.5 &&
+        b.left <= bounds.right && b.right >= bounds.left && b.top <= bounds.bottom && b.bottom >= bounds.top);
+      if (batch.view) batch.view.visible = visible;
+      if (!visible || batch.level === level) continue;
+      (batch.view ? stale : missing).push(batch);
+    }
+
+    let remaining = labelsPerFrame;
+    for (const batch of missing.concat(stale)) {
+      if (!exporting && remaining < batch.wedges.length) return true;
+      batch.view?.destroy({ children: true });
+      batch.view = new Container({ isRenderGroup: true });
+      for (const wedge of batch.wedges) drawLabel(batch.view, wedge, level);
+      batch.level = level;
+      container.addChild(batch.view);
+      remaining -= batch.wedges.length;
+    }
+    return false;
   }
-  context.restore();
+  return { container, update };
 }
 
 export function hitHybridFan(fan: HybridFan, worldX: number, worldY: number): TreeNode | undefined {
@@ -451,12 +476,6 @@ export function hitHybridFan(fan: HybridFan, worldX: number, worldY: number): Tr
   if (dy > 0) return undefined;
   const r = Math.hypot(dx, dy);
   if (r < fan.innerRadius || r > fan.outerRadius) return undefined;
-  let angle = Math.atan2(dy, dx);
-  if (angle > 0) angle = -Math.PI;
-  for (const w of fan.wedges) {
-    if (r >= w.rInner && r <= w.rOuter && angle >= w.startAngle && angle <= w.endAngle) {
-      return w.node;
-    }
-  }
-  return undefined;
+  const angle = Math.atan2(dy, dx);
+  return sectorAt(fan.rings, r, angle > 0 ? -Math.PI : angle)?.node;
 }

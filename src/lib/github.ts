@@ -59,6 +59,8 @@ function pathParts(path: string) {
 
 const repoRoot = (repo: RepositoryName) => `https://api.github.com/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}`;
 
+class TemporaryGitHubError extends Error {}
+
 async function github(url: string, token: string, accept: string, signal?: AbortSignal) {
   const headers: Record<string, string> = { Accept: accept, 'X-GitHub-Api-Version': '2022-11-28' };
   if (token) headers.Authorization = `Bearer ${token}`;
@@ -74,7 +76,9 @@ async function github(url: string, token: string, accept: string, signal?: Abort
   }
   if (response.status === 404) throw new Error('GitHub no encontró la ruta o el token carece de acceso de lectura.');
   if (response.status === 403) throw new Error('GitHub denegó la petición. Revisa los permisos de lectura.');
-  throw new Error(`GitHub respondió con el código ${response.status}.`);
+  const message = `GitHub respondió con el código ${response.status}.`;
+  if (response.status >= 500) throw new TemporaryGitHubError(message);
+  throw new Error(message);
 }
 
 export async function listBranches(repo: RepositoryName, token: string, signal?: AbortSignal) {
@@ -88,16 +92,16 @@ export async function listBranches(repo: RepositoryName, token: string, signal?:
   }
 }
 
-async function readBytes(response: Response, limit: number) {
+async function readChunks(response: Response, limit: number) {
   const error = 'El archivo supera el tamaño admitido por el visor.';
   if (Number(response.headers.get('content-length')) > limit) {
     await response.body?.cancel();
     throw new Error(error);
   }
-  if (!response.body) return response.arrayBuffer();
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
+  const chunks: Uint8Array<ArrayBuffer>[] = [];
   let length = 0;
+  if (!response.body) return { chunks, length };
+  const reader = response.body.getReader();
   try {
     while (true) {
       const { done, value } = await reader.read();
@@ -107,6 +111,11 @@ async function readBytes(response: Response, limit: number) {
       chunks.push(value);
     }
   } finally { reader.releaseLock(); }
+  return { chunks, length };
+}
+
+async function readBytes(response: Response, limit: number) {
+  const { chunks, length } = await readChunks(response, limit);
   const buffer = new Uint8Array(length);
   let offset = 0;
   for (const chunk of chunks) { buffer.set(chunk, offset); offset += chunk.byteLength; }
@@ -150,9 +159,60 @@ export async function fetchMedia(context: RepositoryContext, media: Media, signa
   const path = pathParts(media.path.startsWith('/') ? media.path : [base, media.path].filter(Boolean).join('/'));
   if (!path.length) throw new Error('Ruta multimedia vacía.');
   const response = await github(fileUrl(repo, path, commit), token, 'application/vnd.github.raw+json', signal);
-  const bytes = await readBytes(response, maxMedia);
   const filename = path.at(-1)!;
-  return { blob: new Blob([bytes], { type: mediaType(filename) }), filename };
+  const { chunks } = await readChunks(response, maxMedia);
+  return { blob: new Blob(chunks, { type: mediaType(filename) }), filename };
+}
+
+// App replaces the context on sync, tree changes and credential changes.
+// Never share private documents across contexts or keep tokens in cache keys.
+type DocumentFile = Awaited<ReturnType<typeof fetchMedia>>;
+const documents = new WeakMap<RepositoryContext, Map<string, DocumentFile>>();
+const documentBudget = 32 * 1024 * 1024;
+
+export async function fetchDocument(context: RepositoryContext, media: Media, signal: AbortSignal, refresh = false) {
+  signal.throwIfAborted();
+  const cache = documents.get(context) ?? new Map<string, DocumentFile>();
+  documents.set(context, cache);
+  const cached = cache.get(media.path);
+  cache.delete(media.path);
+  if (cached && !refresh) {
+    cache.set(media.path, cached);
+    return cached;
+  }
+
+  const request = new AbortController();
+  const cancel = () => request.abort();
+  signal.addEventListener('abort', cancel, { once: true });
+  const timer = setTimeout(cancel, 45_000);
+  try {
+    let file: DocumentFile;
+    try {
+      file = await fetchMedia(context, media, request.signal);
+    } catch (error) {
+      // A broken stream or transient server error can succeed on a fresh connection.
+      if (request.signal.aborted || !(error instanceof TypeError || error instanceof TemporaryGitHubError)) throw error;
+      file = await fetchMedia(context, media, request.signal);
+    }
+    request.signal.throwIfAborted();
+    if (!file.blob.size) throw new Error('El documento está vacío.');
+    cache.set(media.path, file);
+    let bytes = 0;
+    for (const entry of cache.values()) bytes += entry.blob.size;
+    for (const [path, entry] of cache) {
+      if (bytes <= documentBudget && cache.size <= 12) break;
+      cache.delete(path);
+      bytes -= entry.blob.size;
+    }
+    return file;
+  } catch (error) {
+    if (request.signal.aborted && !signal.aborted) throw new Error('La descarga ha tardado demasiado. Comprueba tu conexión.');
+    if (error instanceof TypeError) throw new Error('No se pudo descargar el documento. Comprueba tu conexión.');
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener('abort', cancel);
+  }
 }
 
 function openCache() {

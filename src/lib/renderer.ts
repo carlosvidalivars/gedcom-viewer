@@ -7,8 +7,8 @@ import { displayName, life } from './format';
 import { fitName, overviewFont, paintName, type NameLayout } from './name-layout';
 import { compactViewport } from './mobile';
 import { eventSummaryScale, zoomLevel, zoomPresets, type ZoomLevel } from './zoom';
-import { buildHybridLayout, drawHybridFan, drawOverviewFan, hitHybridFan } from './hybrid-fan';
-import type { FanWedge, HybridFan } from './hybrid-fan';
+import { buildHybridLayout, createFanView, hitHybridFan } from './hybrid-fan';
+import type { HybridFan } from './hybrid-fan';
 import type { PortraitSource } from './photo-source';
 import { bridgeHalfHeight, routeUnions } from './tree-routing';
 import type { Bounds, Connector, MarriageLabel, Point } from './tree-routing';
@@ -300,7 +300,6 @@ export async function createRenderer(host: HTMLElement, actions: {
   const overviewTexture = new Texture({ source: overviewSource, dynamic: true });
   const overview = new Sprite(overviewTexture);
   const nameLayouts = new WeakMap<TreeNode, NameLayout>();
-  const fanNameLayouts = new WeakMap<FanWedge, NameLayout>();
   const preview = document.createElement('div');
   preview.className = 'tree-preview';
   preview.hidden = true;
@@ -316,8 +315,8 @@ export async function createRenderer(host: HTMLElement, actions: {
   const fanLayer = new Container();
   const cards = new Container();
   const world = new Container();
-  world.addChild(oldConnections, connections, fanLayer, cards);
-  application.stage.addChild(world, overview);
+  world.addChild(oldConnections, connections, cards);
+  application.stage.addChild(fanLayer, world, overview);
   const views = new Map<string, { container: Container; style: string }>();
   let worldFrame: PanFrame | undefined;
   function refreshWorld() {
@@ -330,7 +329,7 @@ export async function createRenderer(host: HTMLElement, actions: {
   let hybridMode = false;
   let rawLayout: Layout | undefined;
   let fan: HybridFan | undefined;
-  let fanView: { container: Container; style: string } | undefined;
+  let fanView: ReturnType<typeof createFanView> | undefined;
   let segments: Connector[] = [];
   let nodes: TreeNode[] = [];
   let treeBounds: Bounds | undefined;
@@ -412,7 +411,7 @@ export async function createRenderer(host: HTMLElement, actions: {
     }
   }
 
-  function render(now: number) {
+  function render(now: number, exporting = false) {
     requested = 0;
     if (motion) {
       const fraction = reducedMotion.matches ? 1 : clamp((now - motion.at) / motion.duration, 0, 1);
@@ -433,6 +432,20 @@ export async function createRenderer(host: HTMLElement, actions: {
       reportedScale = camera.scale;
       const percent = camera.scale * 100;
       actions.zoom(camera.scale >= 0.1 ? Math.round(percent) : Number(percent.toPrecision(2)), level);
+    }
+    // Keep the fan in its own render group at all zoom levels, even when
+    // the lower tree switches to the overview bitmap.
+    const fanBounds = viewport(96);
+    fanLayer.visible = Boolean(fan && intersects(fan.bounds, fanBounds));
+    if (fan && fanLayer.visible) {
+      fanLayer.position.copyFrom(world.position);
+      fanLayer.scale.copyFrom(world.scale);
+      fanLayer.alpha = changing?.enterAlpha ?? 1;
+      if (!fanView) {
+        fanView = createFanView(fan, focusKey);
+        fanLayer.addChild(fanView.container);
+      }
+      if (fanView.update(fanBounds, selected, level, cardOutlineWidth(camera.scale), camera.scale, exporting)) schedule();
     }
     const batched = level === 'names';
     overview.visible = batched;
@@ -461,24 +474,6 @@ export async function createRenderer(host: HTMLElement, actions: {
       drawFadingLinks(bounds, changing, showFoliage);
       connections.alpha = changing?.enterAlpha ?? 1;
       if (connections.alpha > 0) drawLinks(segments, bounds, selected, pathKeys, links, showFoliage, camera.scale);
-      if (fan && intersects(fan.bounds, bounds)) {
-        const fanSelected = selected === focusKey || fan.byKey.has(selected) ? selected : '';
-        const fanStyle = `${fanSelected}|${focusKey}|${level}|${outline}`;
-        if (fanView?.style !== fanStyle) {
-          fanView?.container.destroy({ children: true });
-          const container = drawHybridFan(fan, fanSelected, focusKey, level, outline);
-          fanLayer.addChild(container);
-          fanView = { container, style: fanStyle };
-        }
-        fanLayer.visible = true;
-        fanLayer.alpha = changing?.enterAlpha ?? 1;
-      } else {
-        if (!fan && fanView) {
-          fanView.container.destroy({ children: true });
-          fanView = undefined;
-        }
-        fanLayer.visible = false;
-      }
       // visit() already accounts for card dimensions and branch controls.
       const cardBounds = changing ? bounds : viewport(panMargin(width, height, false));
       visitFrame(cardBounds, changing, (node, point, alpha) => {
@@ -587,7 +582,6 @@ export async function createRenderer(host: HTMLElement, actions: {
     }
     drawOverviewLinks(context, segments, bounds, x, y, scale, changing?.enterAlpha ?? 1);
     context.font = overviewFont;
-    if (fan && intersects(fan.bounds, bounds)) drawOverviewFan(context, fan, selected, x, y, scale, fanNameLayouts);
 
     visitFrame(bounds, changing, (node, point, alpha) => {
       const palette = generationColors(node.generation);
@@ -972,8 +966,12 @@ export async function createRenderer(host: HTMLElement, actions: {
       refreshWorld();
     },
     async exportPng(title?: string): Promise<Blob> {
-      // Ensure latest frame is painted before extracting the PixiJS stage.
-      application.render();
+      // Finish progressive labels before extracting the stage, then restore culling.
+      if (fan) {
+        cancelAnimationFrame(requested);
+        render(performance.now(), true);
+        schedule();
+      } else application.render();
       const extracted = application.renderer.extract.canvas(application.stage) as HTMLCanvasElement;
       const out = document.createElement('canvas');
       out.width = Math.max(1, Math.round(width * resolution));

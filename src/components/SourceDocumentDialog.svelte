@@ -3,8 +3,8 @@
   import ArrowDownToLine from '@lucide/svelte/icons/arrow-down-to-line';
   import ExternalLink from '@lucide/svelte/icons/external-link';
   import X from '@lucide/svelte/icons/x';
-  import DocumentImage from './DocumentImage.svelte';
-  import { externalMedia, fetchMedia, isImage, mediaType } from '../lib/github';
+  import DocumentViewer from './DocumentViewer.svelte';
+  import { externalMedia, fetchDocument, isImage, mediaType } from '../lib/github';
   import type { RepositoryContext } from '../lib/github';
   import type { LocalMedia } from '../lib/photo-source';
   import type { Media } from '../lib/types';
@@ -18,9 +18,10 @@
   let selectedIndex = $state(-1);
   const selected = $derived(media.length === 1 ? media[0] : media[selectedIndex]);
   const remote = $derived(selected && externalMedia(selected.path));
-  let preview = $state<{ url: string; name: string; type: string; text?: string }>();
+  let preview = $state.raw<{ url: string; name: string; blob: Blob; text?: string }>();
   let error = $state('');
-  let imageFailed = $state(false);
+  let previewFailed = $state(false);
+  let retry = $state.raw<{ item: Media }>();
   const label = (item: Media) => item.title || item.path.split(/[\\/]/).at(-1) || item.path;
 
   onMount(() => {
@@ -31,13 +32,18 @@
 
   $effect(() => {
     const item = selected;
+    const refresh = retry?.item === item;
     preview = undefined;
     error = '';
-    imageFailed = false;
+    previewFailed = false;
     if (!item || remote) return;
 
     const repository = context;
-    const local = findLocalMedia(item.path);
+    const local = repository ? undefined : findLocalMedia(item.path);
+    if (mediaType(local?.name ?? item.path) === 'application/pdf') {
+      // Load the reader in parallel with the file, only for PDF sources.
+      void import('../lib/pdf').catch(() => {});
+    }
     const controller = new AbortController();
     let url: string | undefined;
 
@@ -47,7 +53,7 @@
           throw new Error('Vuelve a conectar con GitHub para acceder al documento.');
         }
         const result = repository
-          ? await fetchMedia(repository, document, controller.signal)
+          ? await fetchDocument(repository, document, controller.signal, refresh)
           : local && { blob: local.slice(0, local.size, mediaType(local.name)), filename: local.name };
         if (!result) {
           throw new Error('Para ver este documento local, añade la carpeta de fotos y documentos junto al nombre del árbol.');
@@ -56,7 +62,7 @@
         const text = blob.type.startsWith('text/markdown') && blob.size <= 1024 * 1024 ? await blob.text() : undefined;
         if (controller.signal.aborted) return;
         url = URL.createObjectURL(blob);
-        preview = { url, name: filename, type: blob.type, text };
+        preview = { url, name: filename, blob, text };
       } catch (reason) {
         if (!controller.signal.aborted) error = reason instanceof Error ? reason.message : String(reason);
       }
@@ -89,7 +95,7 @@
   {#if media.length > 1}
     <label class="document-picker">
       Documento
-      <select bind:value={selectedIndex}>
+      <select bind:value={selectedIndex} onchange={() => { retry = undefined; }}>
         <option value={-1} disabled>Elige un documento</option>
         {#each media as item, i}
           <option value={i}>{label(item)}</option>
@@ -101,28 +107,35 @@
   {#if selected}
     {#if remote}
       <a class="media-link document-action" href={remote} target="_blank" rel="noreferrer"><ExternalLink size={16} /> Abrir enlace externo</a>
-      {#if isImage(selected.path) && !imageFailed}
+      {#if isImage(selected.path) && !previewFailed}
         {#key remote}
-          <DocumentImage src={remote} alt={label(selected)} onerror={() => { imageFailed = true; }} />
+          <DocumentViewer src={remote} alt={label(selected)} onerror={() => { previewFailed = true; }} />
         {/key}
       {/if}
     {:else if error}
       <p class="inline-error" role="alert">{error}</p>
     {:else if preview}
       <a class="media-link document-action" href={preview.url} download={preview.name}><ArrowDownToLine size={16} /> Descargar {label(selected)}</a>
-      {#if preview.type === 'application/pdf'}
-        <iframe src={preview.url} title={label(selected)}></iframe>
-      {:else if preview.text !== undefined}
+      {#if preview.text !== undefined}
         <pre class="document-text">{preview.text}</pre>
-      {:else if preview.type.startsWith('image/') && !imageFailed}
-        {#key preview.url}
-          <DocumentImage src={preview.url} alt={label(selected)} onerror={() => { imageFailed = true; }} />
-        {/key}
+      {:else if preview.blob.type === 'application/pdf' || preview.blob.type.startsWith('image/')}
+        {#if !previewFailed}
+          {#key preview.url}
+            <DocumentViewer src={preview.blob.type === 'application/pdf' ? preview.blob : preview.url}
+              alt={label(selected)} onerror={() => { previewFailed = true; }} />
+          {/key}
+        {/if}
       {:else}
         <p class="quiet">La vista previa de este archivo no está disponible.</p>
       {/if}
     {:else}
-      <p class="quiet" role="status">Cargando documento…</p>
+      <div class="loading quiet" role="status">Cargando documento…</div>
+    {/if}
+    {#if previewFailed}
+      <p class="inline-error" role="alert">No se pudo mostrar la vista previa. Puedes volver a intentarlo o abrir el original.</p>
+    {/if}
+    {#if error || previewFailed}
+      <button class="media-link document-action" type="button" onclick={() => { retry = { item: selected }; }}>Reintentar</button>
     {/if}
   {/if}
 </dialog>
@@ -145,8 +158,8 @@
     border: 1px solid var(--line); border-radius: 8px; background: #f6f9f8;
     white-space: pre-wrap; overflow-wrap: anywhere;
   }
-  iframe {
-    display: block; width: 100%; height: min(68dvh, 760px); min-height: 220px;
-    border: 1px solid var(--line); border-radius: 8px; background: #eff4f2;
+  .loading {
+    display: grid; place-items: center; height: min(68dvh, 760px); min-height: min(30dvh, 180px);
+    border: 1px solid var(--line); border-radius: 8px; background: #f1f0e9;
   }
 </style>

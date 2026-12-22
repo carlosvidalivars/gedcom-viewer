@@ -1,6 +1,6 @@
 {
-  "latestVersion": "0.1.8",
-  "latestVersionCode": 1008,
+  "latestVersion": "0.1.9",
+  "latestVersionCode": 1009,
   "releases": [
     {
       "version": "0.1.1",
@@ -113,6 +113,20 @@
       "zipBytes": 4773790,
       "certSha256": "d54e18092d883ead7ae60749503bf2f6b91bc5791179483050289671ecfadb43",
       "note": "Abrir los enlaces de las fuentes en el navegador externo"
+    },
+    {
+      "version": "0.1.9",
+      "versionCode": 1009,
+      "builtAt": "2026-12-22T23:27:18.223Z",
+      "commit": "7928761",
+      "branch": "main",
+      "dirty": true,
+      "apkName": "Linaje-v0.1.9-arm64.apk",
+      "apkBytes": 14612824,
+      "zipName": "Linaje-v0.1.9-arm64.zip",
+      "zipBytes": 6920724,
+      "certSha256": "d54e18092d883ead7ae60749503bf2f6b91bc5791179483050289671ecfadb43",
+      "note": "Visor PDF integrado, carga de fuentes más rápida y zoom fluido en la vista híbrida"
     }
   ]
 }
