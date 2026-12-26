@@ -2,6 +2,14 @@ export type TimelineMode = 'cumulative' | 'window';
 
 export const TIMELINE_WINDOW_HALF_YEARS = 25;
 
+/** Show a representative date even for trees without a playable timeline. */
+export function historicalMapYear(active: number | null, earliest: number, latest: number): number {
+  if (active !== null) return Math.round(active);
+  return Number.isFinite(earliest) && Number.isFinite(latest)
+    ? Math.round((earliest + latest) / 2)
+    : 1850;
+}
+
 /**
  * Extracts a reference calendar year from a GEDCOM date string
  * (handles exact dates, qualifiers like ABT/BEF/AFT, and ranges like BET..AND / FROM..TO).
