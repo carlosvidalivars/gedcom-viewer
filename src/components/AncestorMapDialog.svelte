@@ -494,6 +494,31 @@
     });
 
     instance.on('zoomlevelschange', () => { maxZoom = instance.getMaxZoom(); });
+    instance.on('tooltipopen', ({ tooltip }) => {
+      if (tooltip.options.sticky) return; // Route labels follow the pointer.
+      function placeLabel() {
+        const element = tooltip.getElement();
+        const location = tooltip.getLatLng();
+        if (!element || !location) return;
+        const { x, y } = instance.latLngToContainerPoint(location);
+        const size = instance.getSize();
+        const half = element.offsetWidth / 2 + 8;
+        const shift = Math.round(Math.max(half, Math.min(x, size.x - half)) - x);
+        // Leave space for the marker, the arrow and the controls at the top.
+        const below = y < element.offsetHeight + 28 + 52 && y < size.y / 2 + 12;
+        tooltip.options.direction = below ? 'bottom' : 'top';
+        tooltip.options.offset = L.point(shift, below ? 22 : -22);
+        element.style.setProperty('--arrow-shift', `${-shift}px`);
+        tooltip.setLatLng(location);
+      }
+      placeLabel();
+      instance.on('moveend resize', placeLabel);
+      tooltip.on('contentupdate', placeLabel);
+      tooltip.once('remove', () => {
+        instance.off('moveend resize', placeLabel);
+        tooltip.off('contentupdate', placeLabel);
+      });
+    });
     background = mapBackground(instance, status => { mapStatus = status; },
       () => Array.from(markers.values(), record => record.marker.getLatLng()));
     instance.attributionControl.addAttribution('<a href="https://municipedia.com/datos-abiertos/">Municipedia</a>');
@@ -679,7 +704,8 @@
       const grouped = locations.length > 1;
       const title = grouped ? `${locations.length} lugares` : locations[0].title;
       const action = grouped ? (zoom >= maxZoom ? 'Ver lugares' : 'Ampliar') : 'Ver personas';
-      const label = `${title} · ${peopleCount} ${peopleCount === 1 ? 'persona' : 'personas'} · ${action}`;
+      const details = `${peopleCount} ${peopleCount === 1 ? 'persona' : 'personas'} · ${action}`;
+      const label = `${title}\n${details}`;
       let record = markers.get(key);
       if (!record) {
         const element = document.createElement('span');
@@ -688,7 +714,7 @@
         element.classList.toggle('is-entering', animated);
         const icon = L.divIcon({ className: 'linaje-pin-wrapper', html: element, iconSize: [44, 44] });
         const marker = L.marker(pin.position, { icon })
-          .bindTooltip(tooltipText(label), { direction: 'top', offset: [0, -22] })
+          .bindTooltip(tooltipText(label), { className: 'place-tooltip', direction: 'top', opacity: 1 })
           .on('click', () => openPin(pin))
           .addTo(markerLayer);
         record = { marker, count: 0, label: '' };
@@ -709,7 +735,7 @@
         }
       }
       if (record.label !== label) {
-        wrapper?.setAttribute('aria-label', label);
+        wrapper?.setAttribute('aria-label', `${title} · ${details}`);
         record.marker.setTooltipContent(tooltipText(label));
         record.label = label;
       }
@@ -1280,13 +1306,28 @@
     font: 650 12px/1 var(--font-display);
   }
   .map-canvas :global(.leaflet-tooltip) {
-    max-width: min(250px, 60vw);
+    /* Leaflet's absolutely positioned tooltip pane has zero intrinsic width. */
+    width: max-content;
+    max-width: min(250px, 44cqw);
     white-space: normal;
-    overflow-wrap: anywhere;
+    overflow-wrap: break-word;
     background: #fffbf2;
     border-color: #c2ad85;
     color: #413c2c;
+    font-size: 12px;
     font-weight: 700;
+  }
+  .map-canvas :global(.place-tooltip) {
+    max-width: min(250px, 100cqw - 16px);
+    white-space: pre-line;
+    text-align: center;
+  }
+  .map-canvas :global(.place-tooltip::before) {
+    left: clamp(8px, 50% + var(--arrow-shift, 0px), 100% - 8px);
+  }
+  .map-canvas :global(.place-tooltip::first-line) {
+    font-size: 13px;
+    font-weight: 800;
   }
   .map-canvas :global(.map-city) {
     text-align: center;

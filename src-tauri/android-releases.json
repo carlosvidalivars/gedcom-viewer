@@ -1,6 +1,6 @@
 {
-  "latestVersion": "0.1.12",
-  "latestVersionCode": 1012,
+  "latestVersion": "0.1.13",
+  "latestVersionCode": 1013,
   "releases": [
     {
       "version": "0.1.1",
@@ -169,6 +169,20 @@
       "zipBytes": 6925570,
       "certSha256": "d54e18092d883ead7ae60749503bf2f6b91bc5791179483050289671ecfadb43",
       "note": "Mejoras móviles: arranque legible, tarjeta peek con saltos rápidos, guías de generación, HUD, doble toque y zoom con un dedo"
+    },
+    {
+      "version": "0.1.13",
+      "versionCode": 1013,
+      "builtAt": "2026-12-26T17:45:03.053Z",
+      "commit": "1fabde3",
+      "branch": "feat/compact-tree-navigation",
+      "dirty": true,
+      "apkName": "Linaje-v0.1.13-arm64.apk",
+      "apkBytes": 14960984,
+      "zipName": "Linaje-v0.1.13-arm64.zip",
+      "zipBytes": 7266616,
+      "certSha256": "d54e18092d883ead7ae60749503bf2f6b91bc5791179483050289671ecfadb43",
+      "note": "Mapas Vintage, Histórico y Archivo sin claves, agrupación de puntos y línea temporal sincronizada"
     }
   ]
 }
