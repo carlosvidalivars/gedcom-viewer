@@ -302,7 +302,7 @@
     finally { busy = false; }
   }
 
-  async function updateLayout(camera: 'fit' | 'focus' | 'keep' = 'keep') {
+  async function updateLayout(camera: 'fit' | 'focus' | 'keep' = 'keep', anchorKey?: string) {
     const ticket = ++layoutRequest;
     const loaded = generation;
     const central = focus;
@@ -310,7 +310,7 @@
       const next = await engine.request('layout', { id: central, mode, depth, collapsed: $state.snapshot(branches), showSiblings });
       if (ticket !== layoutRequest || loaded !== generation) return;
       layout = next;
-      renderer?.scene(next, camera);
+      renderer?.scene(next, camera, anchorKey);
       renderer?.selection(selectedNode?.key ?? '', branches);
     } catch (e) { if (ticket === layoutRequest && loaded === generation) error = describe(e); }
   }
@@ -400,7 +400,7 @@
       if (!families.length) {
         if (depth !== allGenerations && (direction === 'up' ? node.canUp : node.canDown)) {
           depth++;
-          void updateLayout();
+          void updateLayout('keep', key);
         }
         return;
       }
@@ -408,7 +408,7 @@
     }
     const { [key]: _, ...rest } = branches;
     branches = Object.keys(previous).length ? { ...rest, [key]: previous } : rest;
-    void updateLayout();
+    void updateLayout('keep', key);
   }
 
   function setMode(value: Mode) {
@@ -1143,7 +1143,7 @@
     </div>
 
     <footer>
-      <div aria-live="polite">{busy ? 'Procesando…' : status || 'Haz clic en una persona para seleccionarla y vuelve a pulsar para centrar el árbol.'}</div>
+      <div aria-live="polite">{busy ? 'Procesando…' : status || 'Un clic selecciona y otro centra. Arrastra o usa la rueda para moverte. Mayús + rueda desplaza en horizontal y Ctrl + rueda cambia el zoom.'}</div>
       {#if stats?.warningCount}<button type="button" class="warning-button" onclick={() => { diagnostics = !diagnostics; }}><CircleHelp size={15} /> {stats.warningCount} {stats.warningCount === 1 ? 'advertencia' : 'advertencias'}</button>{/if}
     </footer>
     {#if diagnostics && stats}<div class="diagnostics"><h2>Advertencias del GEDCOM</h2><ul>{#each stats.warnings as warning}<li>{warning}</li>{/each}</ul>{#if stats.warningCount > stats.warnings.length}<p>Se muestran las primeras {stats.warnings.length}.</p>{/if}</div>{/if}

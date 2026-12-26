@@ -1,0 +1,144 @@
+import type { Camera } from './pan-cache';
+import type { Bounds, Point } from './tree-routing';
+
+// Keep an edge of the tree within reach even after a long swipe. Small trees
+// can still move freely, including to either side of the viewport.
+export function limitPan(camera: Camera, box: Bounds | undefined, width: number, height: number): Camera {
+  if (!box) return camera;
+  const { scale } = camera;
+  function limit(value: number, start: number, end: number, size: number) {
+    const visible = Math.min(96, size / 3);
+    return Math.max(visible - end * scale, Math.min(size - visible - start * scale, value));
+  }
+  return {
+    x: limit(camera.x, box.left, box.right, width),
+    y: limit(camera.y, box.top, box.bottom, height),
+    scale,
+  };
+}
+
+type Navigation = {
+  point: (event: PointerEvent | WheelEvent) => Point;
+  stop: () => boolean;
+  pan: (dx: number, dy: number, duration?: number) => void;
+  zoom: (factor: number, x: number, y: number) => void;
+  hover: (point?: Point, mouse?: boolean) => void;
+  tap: (point: Point) => void;
+};
+
+export function bindTreeNavigation(canvas: HTMLCanvasElement, actions: Navigation, signal: AbortSignal) {
+  const pointers = new Map<number, Point>();
+  let origin: Point;
+  let dragging = false;
+  let samples: (Point & { at: number })[] = [];
+
+  canvas.addEventListener('wheel', event => {
+    event.preventDefault();
+    const mode = event.deltaMode;
+    const dx = event.deltaX * (mode === 2 ? canvas.clientWidth : mode === 1 ? 16 : 1);
+    const dy = event.deltaY * (mode === 2 ? canvas.clientHeight : mode === 1 ? 16 : 1);
+    if (event.ctrlKey || event.metaKey) {
+      // Trackpad pinch also arrives as Ctrl+wheel.
+      const { x, y } = actions.point(event);
+      actions.zoom(Math.exp(Math.max(-0.4, Math.min(0.4, -dy * 0.0025))), x, y);
+    } else if (event.shiftKey) {
+      // Some platforms already convert Shift+wheel to horizontal deltas.
+      actions.pan(Math.abs(dy) > Math.abs(dx) ? -dy : -dx, 0);
+    } else {
+      actions.pan(-dx, -dy);
+    }
+  }, { signal, passive: false });
+
+  canvas.tabIndex = 0;
+  canvas.setAttribute('aria-description', 'Usa las flechas para desplazarte y las teclas más y menos para cambiar el zoom.');
+  canvas.addEventListener('keydown', event => {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    const dx = Number(event.key === 'ArrowLeft') - Number(event.key === 'ArrowRight');
+    const dy = Number(event.key === 'ArrowUp') - Number(event.key === 'ArrowDown');
+    if (!dx && !dy) return;
+    event.preventDefault();
+    actions.pan(dx * (event.shiftKey ? canvas.clientWidth * 0.75 : 64),
+      dy * (event.shiftKey ? canvas.clientHeight * 0.75 : 64));
+  }, { signal });
+
+  canvas.addEventListener('pointerdown', event => {
+    if (event.button !== 0 && event.button !== 1) return;
+    if (event.button === 1) event.preventDefault();
+    canvas.setPointerCapture(event.pointerId);
+    actions.hover();
+    const stoppedSwipe = actions.stop();
+    origin = actions.point(event);
+    dragging = stoppedSwipe || pointers.size > 0 || event.button === 1;
+    samples = event.pointerType === 'touch' && !pointers.size ? [{ ...origin, at: event.timeStamp }] : [];
+    pointers.set(event.pointerId, origin);
+    canvas.style.cursor = 'grabbing';
+  }, { signal });
+
+  function move(event: PointerEvent) {
+    const next = actions.point(event);
+    const before = pointers.get(event.pointerId);
+    if (!before) {
+      if (!pointers.size) actions.hover(next, event.pointerType === 'mouse');
+      return;
+    }
+    pointers.set(event.pointerId, next);
+    if (pointers.size > 1) {
+      const [[a, first], [b, second]] = pointers;
+      if (event.pointerId !== a && event.pointerId !== b) return;
+      const other = event.pointerId === a ? second : first;
+      const distance = Math.hypot(before.x - other.x, before.y - other.y);
+      const current = Math.hypot(next.x - other.x, next.y - other.y);
+      if (distance > 1 && current > 1) {
+        actions.zoom(current / distance, (before.x + other.x) / 2, (before.y + other.y) / 2);
+      }
+      actions.pan((next.x - before.x) / 2, (next.y - before.y) / 2);
+      return;
+    }
+    // Measure displacement from the press, not cumulative jitter. Apply the
+    // entire first movement once a drag has actually started.
+    const from = dragging ? before : origin;
+    const dx = next.x - from.x;
+    const dy = next.y - from.y;
+    if (!dragging && Math.hypot(dx, dy) < (event.pointerType === 'touch' ? 10 : 5)) return;
+    dragging = true;
+    if (!dx && !dy) return;
+    actions.pan(dx, dy);
+    if (event.pointerType === 'touch') {
+      while (samples.length && samples[0].at < event.timeStamp - 90) samples.shift();
+      samples.push({ ...next, at: event.timeStamp });
+    }
+  }
+
+  function release(event: PointerEvent) {
+    if (!pointers.delete(event.pointerId)) return;
+    canvas.style.cursor = pointers.size ? 'grabbing' : 'grab';
+    if (event.type !== 'pointerup' || pointers.size) return;
+    if (!dragging) {
+      actions.tap(actions.point(event));
+      return;
+    }
+    const first = samples[0];
+    const last = samples.at(-1);
+    if (!first || !last || event.timeStamp - last.at > 50) return;
+    const elapsed = Math.max(16, event.timeStamp - first.at);
+    const dx = last.x - first.x;
+    const dy = last.y - first.y;
+    const speed = Math.hypot(dx, dy) / elapsed;
+    if (speed < 0.25) return;
+    // Cubic ease-out starts at three times the average speed.
+    const duration = 330;
+    const distance = Math.min(1, 3 / speed) * duration / (3 * elapsed);
+    actions.pan(dx * distance, dy * distance, duration);
+  }
+
+  canvas.addEventListener('pointermove', move, { signal });
+  canvas.addEventListener('pointerleave', () => actions.hover(), { signal });
+  canvas.addEventListener('pointerup', event => {
+    if (pointers.size === 1 && pointers.has(event.pointerId)) move(event);
+    release(event);
+  }, { signal });
+  canvas.addEventListener('pointercancel', release, { signal });
+  canvas.addEventListener('lostpointercapture', release, { signal });
+
+  return { active: () => pointers.size > 0 };
+}

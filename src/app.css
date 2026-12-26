@@ -203,6 +203,7 @@ h1 { font: 650 clamp(30px, 3vw, 38px)/.95 var(--font-display); letter-spacing: -
   .canvas::after { height: min(32%, 215px); background-position: 86% bottom; opacity: .43; }
 }
 .canvas canvas { display: block; touch-action: none; cursor: grab; }
+.canvas canvas:focus-visible { outline-offset: -3px; }
 .tree-bottom { position: absolute; inset-inline: 15px; display: flex; justify-content: space-between; align-items: center; gap: 8px; pointer-events: none; }
 .tree-top {
   order: -1; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
