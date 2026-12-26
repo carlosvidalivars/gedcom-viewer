@@ -4,6 +4,8 @@
   import { compactViewport } from './lib/mobile';
   import { onMount, tick } from 'svelte';
   import ArrowDown from '@lucide/svelte/icons/arrow-down';
+  import ArrowLeft from '@lucide/svelte/icons/arrow-left';
+  import ArrowRight from '@lucide/svelte/icons/arrow-right';
   import ArrowUp from '@lucide/svelte/icons/arrow-up';
   import BarChart3 from '@lucide/svelte/icons/chart-column';
   import BookOpen from '@lucide/svelte/icons/book-open';
@@ -29,8 +31,10 @@
   import Trees from '@lucide/svelte/icons/trees';
   import Users from '@lucide/svelte/icons/users';
   import X from '@lucide/svelte/icons/x';
+  import MobilePeekBar from './components/MobilePeekBar.svelte';
   import PersonPanel from './components/PersonPanel.svelte';
   import RepositoryDialog from './components/RepositoryDialog.svelte';
+  import { connectedRelatives } from './lib/mobile-tree';
   import { tokenStorage, credentialAccount, forgetToken, readToken, rememberToken } from './lib/credentials';
   import { connectEngine } from './lib/engine';
   import { cardDate, displayName, life, marriageLocality } from './lib/format';
@@ -61,6 +65,7 @@
   let depth = $state(allGenerations);
   let branches = $state<Branches>({});
   let panel = $state(true);
+  let panelExpanded = $state(false);
   const android = /Android/i.test(navigator.userAgent);
   let compact = $state(false);
   let searchArea: HTMLDivElement;
@@ -151,6 +156,9 @@
   let lastTreeClick = '';
   const selectedNode = $derived(layout?.nodes.find(node => node.key === selectionKey && node.id === selection)
     ?? layout?.nodes.find(node => node.id === selection));
+  const selectedRelatives = $derived(selectedNode ? connectedRelatives(layout, selectedNode.key) : { parents: [], partners: [], children: [] });
+  const showMobilePeek = $derived(compact && panel && !panelExpanded && Boolean(details || selectedNode));
+  const showFullPanel = $derived(panel && (!compact || panelExpanded));
   const hasCustomView = $derived(mode !== initialMode || showSiblings || hybrid || depth !== allGenerations);
   const hasUncertain = $derived(Boolean(layout && (layout.nodes.some(node => node.uncertain) || layout.unions.some(union => union.uncertain || union.uncertainChildren?.length))));
   const modes = [{ value: 'ancestors', label: 'Ascendientes', icon: ArrowUp },
@@ -167,16 +175,29 @@
     mounted = true;
     const media = window.matchMedia(compactViewport);
     compact = media.matches;
-    if (compact) panel = false;
+    if (compact) {
+      panel = false;
+      panelExpanded = false;
+    }
     const onMedia = (event: MediaQueryListEvent) => {
       compact = event.matches;
-      if (!compact) mobilePopover = null;
-      else panel = false;
+      if (!compact) {
+        mobilePopover = null;
+        panelExpanded = false;
+      } else {
+        panel = false;
+        panelExpanded = false;
+      }
     };
     media.addEventListener('change', onMedia);
     engine = connectEngine();
     import('./lib/renderer').then(({ createRenderer }) =>
-      createRenderer(host, { select: selectFromTree, branch: toggleBranch, zoom: (value, nextLevel) => { zoom = value; currentLevel = nextLevel; } })
+      createRenderer(host, {
+        select: selectFromTree,
+        branch: toggleBranch,
+        zoom: (value, nextLevel) => { zoom = value; currentLevel = nextLevel; },
+        emptyTap: () => { if (compact && panel && !panelExpanded) closePanel(); },
+      })
     ).then(result => {
       if (!mounted) { result.destroy(); return; }
       renderer = result;
@@ -302,7 +323,7 @@
     finally { busy = false; }
   }
 
-  async function updateLayout(camera: 'fit' | 'focus' | 'keep' = 'keep') {
+  async function updateLayout(camera: 'fit' | 'focus' | 'keep' = 'keep', anchorKey?: string) {
     const ticket = ++layoutRequest;
     const loaded = generation;
     const central = focus;
@@ -310,12 +331,12 @@
       const next = await engine.request('layout', { id: central, mode, depth, collapsed: $state.snapshot(branches), showSiblings });
       if (ticket !== layoutRequest || loaded !== generation) return;
       layout = next;
-      renderer?.scene(next, camera);
+      renderer?.scene(next, camera, anchorKey);
       renderer?.selection(selectedNode?.key ?? '', branches);
     } catch (e) { if (ticket === layoutRequest && loaded === generation) error = describe(e); }
   }
 
-  async function select(id: string, pan = false, refocusIfHidden = false, key?: string, openPanel = true, recordHistory = true) {
+  async function select(id: string, pan = false, refocusIfHidden = false, key?: string, openPanel = true, recordHistory = true, expandPanel = false) {
     lastTreeClick = '';
     const ticket = ++selectionRequest;
     const loaded = generation;
@@ -330,7 +351,13 @@
       history = nextHistory;
       historyIndex = nextHistory.length - 1;
     }
-    if (openPanel) panel = true;
+    if (openPanel) {
+      panel = true;
+      if (compact) panelExpanded = expandPanel;
+    } else if (compact) {
+      panel = false;
+      panelExpanded = false;
+    }
     mobilePopover = null;
     renderer?.selection(selectedNode?.key ?? '', branches);
     if (refocusIfHidden && layout && !selectedNode) {
@@ -347,18 +374,27 @@
   function goBack() {
     if (!canBack) return;
     historyIndex--;
-    void select(history[historyIndex], true, true, undefined, true, false);
+    void select(history[historyIndex], true, true, undefined, true, false, panelExpanded);
   }
 
   function goForward() {
     if (!canForward) return;
     historyIndex++;
-    void select(history[historyIndex], true, true, undefined, true, false);
+    void select(history[historyIndex], true, true, undefined, true, false, panelExpanded);
   }
 
   function closePanel() {
     panel = false;
+    panelExpanded = false;
     lastTreeClick = '';
+  }
+
+  function collapseFullPanel() {
+    if (compact && panelExpanded) {
+      panelExpanded = false;
+    } else {
+      closePanel();
+    }
   }
 
   function selectFromTree(node: TreeNode) {
@@ -369,13 +405,22 @@
       refocus();
       return;
     }
-    void select(node.id, false, false, node.key);
+    void select(node.id, false, false, node.key, true, true, false);
+    lastTreeClick = node.key;
+  }
+
+  function jumpToRelative(node: TreeNode) {
+    if (busy) return;
+    void select(node.id, true, false, node.key, true, true, false);
     lastTreeClick = node.key;
   }
 
   function refocus() {
     if (busy || !selection) return;
-    if (compact) panel = false;
+    if (compact) {
+      panel = false;
+      panelExpanded = false;
+    }
     if (focus === selection) {
       renderer?.center(selectedNode?.key ?? focus);
       return;
@@ -400,7 +445,7 @@
       if (!families.length) {
         if (depth !== allGenerations && (direction === 'up' ? node.canUp : node.canDown)) {
           depth++;
-          void updateLayout();
+          void updateLayout('keep', key);
         }
         return;
       }
@@ -408,7 +453,7 @@
     }
     const { [key]: _, ...rest } = branches;
     branches = Object.keys(previous).length ? { ...rest, [key]: previous } : rest;
-    void updateLayout();
+    void updateLayout('keep', key);
   }
 
   function setMode(value: Mode) {
@@ -727,7 +772,10 @@
 
   async function toggleFullscreen() {
     fullscreen = !fullscreen;
-    if (fullscreen && compact) panel = false;
+    if (fullscreen && compact) {
+      panel = false;
+      panelExpanded = false;
+    }
     await tick();
     (fullscreen ? exitFullscreenButton : enterFullscreenButton)?.focus({ preventScroll: true });
   }
@@ -746,7 +794,7 @@
         searching = false;
         searchInput.blur();
       } else if (mobilePopover) mobilePopover = null;
-      else if (compact && panel) closePanel();
+      else if (compact && panel) collapseFullPanel();
       else if (fullscreen) void toggleFullscreen();
     }).catch(() => undefined);
     return () => { void listener.then(handle => handle?.unregister()).catch(() => undefined); };
@@ -761,7 +809,7 @@
         mobilePopover = null;
       } else if (compact && panel) {
         event.preventDefault();
-        closePanel();
+        collapseFullPanel();
       } else if (fullscreen) {
         event.preventDefault();
         void toggleFullscreen();
@@ -1044,9 +1092,51 @@
         title="Ver árbol a pantalla completa" disabled={!layout || Boolean(graphicsError)} bind:this={enterFullscreenButton} onclick={toggleFullscreen}><Expand size={20} /></button>
     </div>
 
-    <div class:has-panel={panel} class="workspace">
-      <div class="tree-pane">
+    <div class:has-panel={showFullPanel} class="workspace">
+      <div class="tree-pane" class:has-peek={showMobilePeek}>
         <div class="canvas" bind:this={host}></div>
+        {#if compact && stats && !fullscreen}
+          <div class="mobile-hud">
+            <button
+              type="button"
+              class="mobile-context-pill"
+              aria-label="Opciones de vista del árbol"
+              onclick={() => { mobilePopover = mobilePopover === 'view' ? null : 'view'; }}
+            >
+              <span class="mobile-context-mode">{modes.find(item => item.value === mode)?.label}</span>
+              {#if hybrid}<span class="mobile-context-tag">Híbrida</span>{/if}
+              {#if depth !== allGenerations}<span class="mobile-context-meta">{depth} gen.</span>{/if}
+              {#if layout}<span class="mobile-context-meta">{layout.nodes.length}</span>{/if}
+              <ChevronDown size={13} />
+            </button>
+            <div class="mobile-hud-right">
+              {#if canBack || canForward}
+                <div class="mobile-history" role="group" aria-label="Historial de personas">
+                  <button type="button" class="icon-button" aria-label="Persona anterior" disabled={!canBack} onclick={goBack}><ArrowLeft size={16} /></button>
+                  <button type="button" class="icon-button" aria-label="Persona siguiente" disabled={!canForward} onclick={goForward}><ArrowRight size={16} /></button>
+                </div>
+              {/if}
+              {#if mode !== 'descendants'}
+                <button
+                  type="button"
+                  class="mobile-quick-hybrid"
+                  class:active={hybrid}
+                  aria-pressed={hybrid}
+                  aria-label="Alternar vista híbrida"
+                  title="Vista híbrida"
+                  disabled={!stats || busy}
+                  onclick={toggleHybrid}
+                >
+                  <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+                    <path d="M2 10.5 A6 6 0 0 1 14 10.5 Z" />
+                    <path d="M5 10.5 A3 3 0 0 1 11 10.5" />
+                    <path d="M8 10.5 V13.5 M5 13.5 H11" />
+                  </svg>
+                </button>
+              {/if}
+            </div>
+          </div>
+        {/if}
         {#if fullscreen}
           <button class="icon-button secondary-button fullscreen-exit" type="button" aria-label="Salir de pantalla completa"
             title="Salir de pantalla completa" bind:this={exitFullscreenButton} onclick={toggleFullscreen}><Shrink size={20} /></button>
@@ -1132,18 +1222,33 @@
         </div>
       </div>
 
-      {#if panel}
-        {#if compact}<div class="sheet-backdrop" role="presentation" onclick={closePanel}></div>{/if}
+      {#if showMobilePeek}
+        <MobilePeekBar
+          node={selectedNode}
+          {details}
+          root={focus}
+          flags={(Object.keys(branches[selectedNode?.key ?? ''] ?? {}) as Direction[])}
+          relatives={selectedRelatives}
+          expand={() => { panelExpanded = true; }}
+          focus={refocus}
+          branch={(direction) => { if (selectedNode) toggleBranch(selectedNode.key, direction); }}
+          jump={jumpToRelative}
+          close={closePanel}
+        />
+      {/if}
+
+      {#if showFullPanel}
+        {#if compact}<div class="sheet-backdrop" role="presentation" onclick={collapseFullPanel}></div>{/if}
         {#key (details?.id ?? '') + ':' + (context?.commit ?? '') + ':' + Boolean(context?.token)}
           <PersonPanel {details} root={focus} node={selectedNode} flags={(Object.keys(branches[selectedNode?.key ?? ''] ?? {}) as Direction[])} {context} {path} {findLocalMedia}
             {canBack} {canForward} {goBack} {goForward}
-            select={(id) => void select(id, true, true)} focus={refocus} branch={(direction) => { if (selectedNode) toggleBranch(selectedNode.key, direction); }} {calculate} close={closePanel} />
+            select={(id) => void select(id, true, true, undefined, true, true, true)} focus={refocus} branch={(direction) => { if (selectedNode) toggleBranch(selectedNode.key, direction); }} {calculate} close={collapseFullPanel} />
         {/key}
       {/if}
     </div>
 
     <footer>
-      <div aria-live="polite">{busy ? 'Procesando…' : status || 'Haz clic en una persona para seleccionarla y vuelve a pulsar para centrar el árbol.'}</div>
+      <div aria-live="polite">{busy ? 'Procesando…' : status || 'Un clic selecciona y otro centra. Arrastra o usa la rueda para moverte. Mayús + rueda desplaza en horizontal y Ctrl + rueda cambia el zoom.'}</div>
       {#if stats?.warningCount}<button type="button" class="warning-button" onclick={() => { diagnostics = !diagnostics; }}><CircleHelp size={15} /> {stats.warningCount} {stats.warningCount === 1 ? 'advertencia' : 'advertencias'}</button>{/if}
     </footer>
     {#if diagnostics && stats}<div class="diagnostics"><h2>Advertencias del GEDCOM</h2><ul>{#each stats.warnings as warning}<li>{warning}</li>{/each}</ul>{#if stats.warningCount > stats.warnings.length}<p>Se muestran las primeras {stats.warnings.length}.</p>{/if}</div>{/if}

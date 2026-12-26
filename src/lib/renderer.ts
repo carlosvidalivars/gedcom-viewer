@@ -1,4 +1,5 @@
 import 'pixi.js/unsafe-eval';
+import { bindTreeNavigation, limitPan } from './tree-navigation';
 import { canPan, panMargin, type Camera, type PanFrame } from './pan-cache';
 import { Application, CanvasSource, Container, Graphics, Sprite, Texture } from 'pixi.js';
 import { accent, cardH, cardOutlineBaseWidth, cardW, drawMarriageCaption, drawMarriageMark, drawPersonCard, generationColors, marriageCaption } from './person-card';
@@ -6,6 +7,7 @@ import { createPortraitCache } from './portraits';
 import { displayName, life } from './format';
 import { fitName, overviewFont, paintName, type NameLayout } from './name-layout';
 import { compactViewport } from './mobile';
+import { generationLabel, preferReadableMobileScale, smartDoubleTapTarget } from './mobile-tree';
 import { eventSummaryScale, zoomLevel, zoomPresets, type ZoomLevel } from './zoom';
 import { buildHybridLayout, createFanView, hitHybridFan } from './hybrid-fan';
 import type { HybridFan } from './hybrid-fan';
@@ -271,6 +273,7 @@ export async function createRenderer(host: HTMLElement, actions: {
   select: (node: TreeNode) => void;
   branch: (key: string, direction: Direction) => void;
   zoom: (value: number, level: ZoomLevel) => void;
+  emptyTap?: () => void;
 }) {
   const application = new Application();
   const resolution = Math.min(window.devicePixelRatio, 2);
@@ -307,6 +310,13 @@ export async function createRenderer(host: HTMLElement, actions: {
   const previewLife = document.createElement('small');
   preview.append(previewName, previewLife);
   host.appendChild(preview);
+  const guidesLayer = document.createElement('div');
+  guidesLayer.className = 'generation-guides';
+  guidesLayer.setAttribute('aria-hidden', 'true');
+  guidesLayer.hidden = true;
+  host.appendChild(guidesLayer);
+  const guideElements = new Map<number, { el: HTMLSpanElement; y: number }>();
+  let rowGenerations: { y: number; generation: number }[] = [];
   let previewNode: TreeNode | undefined;
   let previewWidth = 0;
   let previewHeight = 0;
@@ -346,7 +356,7 @@ export async function createRenderer(host: HTMLElement, actions: {
   let height = 1;
   let requested = 0;
   let reportedScale = 0;
-  let motion: { from: Camera; to: Camera; at: number; duration: number; easing: typeof easeInOut } | undefined;
+  let motion: { from: Camera; to: Camera; at: number; duration: number; easing: typeof easeInOut; swipe?: boolean } | undefined;
   let transition: FocusTransition | undefined;
 
   function viewport(padding = 0): Bounds {
@@ -460,6 +470,50 @@ export async function createRenderer(host: HTMLElement, actions: {
     }
     application.render();
     updatePreview();
+    updateGenerationGuides(Boolean(changing));
+  }
+
+  function updateGenerationGuides(changing: boolean) {
+    if (changing || !matchMedia(compactViewport).matches || rowGenerations.length < 2 || camera.scale < 0.26) {
+      guidesLayer.hidden = true;
+      return;
+    }
+    const minY = 56;
+    const maxY = height - 74;
+    if (maxY <= minY) {
+      guidesLayer.hidden = true;
+      return;
+    }
+    const shown = new Set<number>();
+    let lastY = -Infinity;
+    for (const { y, generation } of rowGenerations) {
+      const screenY = Math.round(camera.y + y * camera.scale);
+      if (screenY < minY || screenY > maxY || screenY - lastY < 28) continue;
+      lastY = screenY;
+      shown.add(generation);
+      let entry = guideElements.get(generation);
+      if (!entry) {
+        const el = document.createElement('span');
+        el.className = generation === 0 ? 'gen-guide is-focus' : 'gen-guide';
+        const dot = document.createElement('i');
+        dot.style.background = cssColor(generationColors(generation).border);
+        const text = document.createElement('b');
+        text.textContent = generationLabel(generation);
+        el.append(dot, text);
+        guidesLayer.appendChild(el);
+        entry = { el, y: NaN };
+        guideElements.set(generation, entry);
+      }
+      entry.el.hidden = false;
+      if (entry.y !== screenY) {
+        entry.y = screenY;
+        entry.el.style.transform = `translate3d(0, ${screenY}px, 0) translateY(-50%)`;
+      }
+    }
+    for (const [generation, entry] of guideElements) {
+      if (!shown.has(generation)) entry.el.hidden = true;
+    }
+    guidesLayer.hidden = shown.size === 0;
   }
 
   function updateWorld(bounds: Bounds, changing: FocusFrame | undefined, level: ZoomLevel) {
@@ -651,7 +705,8 @@ export async function createRenderer(host: HTMLElement, actions: {
     const minimum = Math.min(eventSummaryScale, fittedCamera()?.scale ?? eventSummaryScale);
     const scale = clamp(camera.scale * factor, Math.min(camera.scale, minimum), 2.8);
     const ratio = scale / camera.scale;
-    setCamera({ scale, x: x - (x - camera.x) * ratio, y: y - (y - camera.y) * ratio }, 0);
+    const target = { scale, x: x - (x - camera.x) * ratio, y: y - (y - camera.y) * ratio };
+    setCamera(limitPan(target, treeBounds, width, height), 0);
   }
 
   function preset(level: ZoomLevel) {
@@ -659,12 +714,12 @@ export async function createRenderer(host: HTMLElement, actions: {
     center(selectedNode?.key ?? focusKey, undefined, scale);
   }
 
-  function center(key: string, at?: number, scale = Math.max(0.72, camera.scale)) {
+  function center(key: string, at?: number, scale = Math.max(0.72, camera.scale), duration?: number) {
     const node = nodeByKey.get(key);
     const target = node ? { x: node.x, y: node.y } : fan?.byKey.get(key)?.centroid;
     if (!target) return;
     setCamera({ scale, x: width / 2 - target.x * scale, y: height / 2 - target.y * scale },
-      at === undefined ? 250 : focusDuration, at === undefined ? easeOut : easeInOut, at);
+      duration ?? (at === undefined ? 250 : focusDuration), at === undefined ? easeOut : easeInOut, at);
   }
 
   const listener = new AbortController();
@@ -677,23 +732,28 @@ export async function createRenderer(host: HTMLElement, actions: {
     const bounds = getCanvasRect();
     return { x: event.clientX - bounds.left, y: event.clientY - bounds.top };
   };
-  const pointers = new Map<number, Point>();
-  let drag = 0;
 
-  function hit(p: Point) {
+  function hit(p: Point, touch = false) {
     const x = (p.x - camera.x) / camera.scale;
     const y = (p.y - camera.y) / camera.scale;
-    const bounds = { left: x, right: x, top: y, bottom: y };
+    const branchHitX = touch ? Math.max(18, 24 / camera.scale) : 10;
+    const branchPadOut = touch ? Math.max(18, 28 / camera.scale) : 9;
+    const branchPadIn = touch ? Math.min(18, 12 / camera.scale) : 4;
+    const pad = touch ? Math.max(cardW / 2, branchHitX) : cardW / 2;
+    const bounds = { left: x - (pad - cardW / 2), right: x + (pad - cardW / 2),
+      top: y - branchPadOut, bottom: y + branchPadOut };
     let result: { node: TreeNode; direction?: Direction } | undefined;
     visitFrame(bounds, focusFrame(performance.now()), (node, point, alpha) => {
       if (alpha < 0.2) return;
       const dy = y - point.y;
+      const absDy = Math.abs(dy);
       const dx = Math.abs(x - point.x);
-      if (camera.scale >= 0.63 && dx <= 10 && Math.abs(Math.abs(dy) - (cardH / 2 + 5)) <= 9) {
+      if (camera.scale >= 0.63 && dx <= branchHitX &&
+          absDy >= cardH / 2 - branchPadIn && absDy <= cardH / 2 + 5 + branchPadOut) {
         if (dy < 0 && node.canUp) result = { node, direction: 'up' };
         if (dy > 0 && node.canDown) result = { node, direction: 'down' };
       }
-      if (!result && dx <= cardW / 2 && Math.abs(dy) <= cardH / 2) result = { node };
+      if (!result && dx <= cardW / 2 && absDy <= cardH / 2) result = { node };
     }, false);
     if (!result && fan) {
       const wedgeNode = hitHybridFan(fan, x, y);
@@ -702,66 +762,52 @@ export async function createRenderer(host: HTMLElement, actions: {
     return result;
   }
 
-  canvas.addEventListener('wheel', event => {
-    event.preventDefault();
-    const { x, y } = point(event);
-    zoom(Math.exp(-event.deltaY * (event.deltaMode === 1 ? 0.032 : 0.002)), x, y);
-  }, { ...options, passive: false });
-  canvas.addEventListener('pointerdown', event => {
-    if (event.button !== 0) return;
-    canvasRect = canvas.getBoundingClientRect();
-    hoverPoint = undefined;
-    preview.hidden = true;
-    canvas.setPointerCapture(event.pointerId);
-    if (!pointers.size) drag = 0;
-    else drag = Math.max(drag, 12);
-    pointers.set(event.pointerId, point(event));
-    motion = undefined;
-    canvas.style.cursor = 'grabbing';
-  }, options);
-  canvas.addEventListener('pointermove', event => {
-    const next = point(event);
-    const before = pointers.get(event.pointerId);
-    if (!before) {
-      if (!pointers.size) {
-        const found = hit(next);
-        canvas.style.cursor = found ? 'pointer' : 'grab';
-        hoverPoint = event.pointerType === 'mouse' ? next : undefined;
-        updatePreview(event.pointerType === 'mouse' ? found?.node : undefined);
+  const navigation = bindTreeNavigation(canvas, {
+    point, zoom,
+    stop() {
+      invalidateRect();
+      const swipe = motion?.swipe;
+      motion = undefined;
+      return Boolean(swipe);
+    },
+    pan(dx, dy, duration = 0) {
+      if (duration && reducedMotion.matches) return;
+      const target = limitPan({ x: camera.x + dx, y: camera.y + dy, scale: camera.scale }, treeBounds, width, height);
+      if (duration && target.x === camera.x && target.y === camera.y) return;
+      setCamera(target, duration);
+      if (motion) motion.swipe = true;
+    },
+    hover(next, mouse) {
+      const found = next && hit(next);
+      if (next) canvas.style.cursor = found ? 'pointer' : 'grab';
+      hoverPoint = mouse ? next : undefined;
+      updatePreview(mouse ? found?.node : undefined);
+    },
+    doubleTap(next) {
+      const found = hit(next, true);
+      if (found) return false;
+      const fitted = fittedCamera();
+      const targetScale = smartDoubleTapTarget(camera.scale, fitted?.scale ?? eventSummaryScale, width, cardW);
+      if (targetScale === 'fit') {
+        fit(260);
+      } else {
+        const ratio = targetScale / camera.scale;
+        const target = limitPan({
+          scale: targetScale,
+          x: next.x - (next.x - camera.x) * ratio,
+          y: next.y - (next.y - camera.y) * ratio,
+        }, treeBounds, width, height);
+        setCamera(target, 240);
       }
-      return;
-    }
-    drag += Math.abs(next.x - before.x) + Math.abs(next.y - before.y);
-    const other = pointers.size > 1 ? [...pointers.entries()].find(([id]) => id !== event.pointerId)?.[1] : undefined;
-    if (other) {
-      const previousDistance = Math.hypot(before.x - other.x, before.y - other.y);
-      const nextDistance = Math.hypot(next.x - other.x, next.y - other.y);
-      if (previousDistance > 1) zoom(nextDistance / previousDistance, (before.x + other.x) / 2, (before.y + other.y) / 2);
-      camera.x += (next.x - before.x) / 2;
-      camera.y += (next.y - before.y) / 2;
-      drag = Math.max(drag, 12);
-    } else if (drag >= (event.pointerType === 'touch' ? 10 : 5)) {
-      camera.x += next.x - before.x;
-      camera.y += next.y - before.y;
-    }
-    pointers.set(event.pointerId, next);
-    schedule();
-  }, options);
-  canvas.addEventListener('pointerleave', () => {
-    hoverPoint = undefined;
-    updatePreview();
-  }, options);
-  canvas.addEventListener('pointerup', event => {
-    if (!pointers.delete(event.pointerId)) return;
-    canvas.style.cursor = pointers.size ? 'grabbing' : 'grab';
-    const found = !pointers.size && drag < (event.pointerType === 'touch' ? 10 : 5) ? hit(point(event)) : undefined;
-    if (found?.direction) actions.branch(found.node.key, found.direction);
-    else if (found) actions.select(found.node);
-  }, options);
-  canvas.addEventListener('pointercancel', event => {
-    pointers.delete(event.pointerId);
-    if (!pointers.size) canvas.style.cursor = 'grab';
-  }, options);
+      return true;
+    },
+    tap(next, touch) {
+      const found = hit(next, touch);
+      if (found?.direction) actions.branch(found.node.key, found.direction);
+      else if (found) actions.select(found.node);
+      else actions.emptyTap?.();
+    },
+  }, listener.signal);
 
   function beginFocus(nextNodes: TreeNode[], now: number): FocusTransition {
     const current = focusFrame(now);
@@ -836,7 +882,7 @@ export async function createRenderer(host: HTMLElement, actions: {
   const observer = new ResizeObserver(() => {
     canvasRect = undefined;
     const fitted = fittedCamera();
-    const wasFitted = fitted && !motion && !pointers.size &&
+    const wasFitted = fitted && !motion && !navigation.active() &&
       Math.abs(camera.scale - fitted.scale) < 0.00001 &&
       Math.abs(camera.x - fitted.x) < 1 && Math.abs(camera.y - fitted.y) < 1;
     const nextWidth = Math.max(1, host.clientWidth);
@@ -854,6 +900,7 @@ export async function createRenderer(host: HTMLElement, actions: {
     width = nextWidth; height = nextHeight;
     application.renderer.resize(width, height);
     if (wasFitted) fit(0);
+    else if (!motion) camera = limitPan(camera, treeBounds, width, height);
     schedule();
   });
   observer.observe(host);
@@ -870,19 +917,19 @@ export async function createRenderer(host: HTMLElement, actions: {
     }
   }
 
-  function applyScene(layout: Layout, view: 'fit' | 'focus' | 'keep' = 'fit') {
+  function applyScene(layout: Layout, view: 'fit' | 'focus' | 'keep' = 'fit', anchorKey = selected) {
     rawLayout = layout;
     const hybrid = hybridMode ? buildHybridLayout(layout) : { fan: undefined, lowerLayout: layout };
     const routed = routeUnions(hybrid.lowerLayout, cardW, cardH, marriageCaption);
     const now = performance.now();
     const hasPrevious = nodes.length > 0;
     if (view === 'keep') {
-      const node = nodeByKey.get(selected);
+      motion = undefined;
+      const node = nodeByKey.get(anchorKey);
       const current = focusFrame(now);
       const before = node && current ? nodePose(node, current) : node;
-      const after = routed.nodes.find(node => node.key === selected);
-      if (before && after && inside(viewport(), before.x, before.y)) {
-        motion = undefined;
+      const after = routed.nodes.find(node => node.key === anchorKey);
+      if (before && after && inside(viewport(), before.x, before.y, cardH / 2 + 14)) {
         camera.x += (before.x - after.x) * camera.scale;
         camera.y += (before.y - after.y) * camera.scale;
       }
@@ -922,17 +969,29 @@ export async function createRenderer(host: HTMLElement, actions: {
       box.top = Math.min(box.top, fan.bounds.top);
       box.bottom = Math.max(box.bottom, fan.bounds.bottom);
     }
-    for (const { marriageLabel: label } of segments) {
-      if (!label) continue;
-      box.left = Math.min(box.left, label.left);
-      box.right = Math.max(box.right, label.right);
-      box.top = Math.min(box.top, label.top);
-      box.bottom = Math.max(box.bottom, label.bottom);
+    for (const { bounds, marriageLabel: label } of segments) {
+      box.left = Math.min(box.left, bounds.left, label?.left ?? Infinity);
+      box.right = Math.max(box.right, bounds.right, label?.right ?? -Infinity);
+      box.top = Math.min(box.top, bounds.top, label?.top ?? Infinity);
+      box.bottom = Math.max(box.bottom, bounds.bottom, label?.bottom ?? -Infinity);
     }
     treeBounds = nodes.length ? box : undefined;
     for (const row of rows.values()) row.sort((a, b) => a.x - b.x);
+    rowGenerations = [...rows.entries()]
+      .map(([y, group]) => ({ y, generation: group[0].generation }))
+      .sort((a, b) => a.y - b.y);
     if (view === 'focus') center(focusKey, now);
-    if (view === 'fit') fit(hasPrevious ? 250 : 0);
+    if (view === 'fit') {
+      const mobile = matchMedia(compactViewport).matches;
+      const fitted = mobile ? fittedCamera() : undefined;
+      const readable = fitted ? preferReadableMobileScale(fitted.scale, width, cardW, hybridMode) : undefined;
+      if (readable !== undefined && focusKey) {
+        center(focusKey, undefined, readable, hasPrevious ? 250 : 0);
+      } else {
+        fit(hasPrevious ? 250 : 0);
+      }
+    }
+    if (view === 'keep') camera = limitPan(camera, treeBounds, width, height);
     refreshWorld();
   }
 
@@ -1003,6 +1062,7 @@ export async function createRenderer(host: HTMLElement, actions: {
       observer.disconnect();
       listener.abort();
       preview.remove();
+      guidesLayer.remove();
       cancelAnimationFrame(requested);
       application.destroy({ removeView: true }, { children: true });
       overviewTexture.destroy(true);

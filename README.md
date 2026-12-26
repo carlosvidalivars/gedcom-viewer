@@ -15,6 +15,10 @@ npm run dev
 
 Vite sirve el visor en `http://127.0.0.1:1420`. Abre un archivo con **Abrir GEDCOM** o arrástralo a la ventana. La búsqueda acepta nombres sin tildes e identificadores GEDCOM. Al abrir un GEDCOM, la vista **Familiares** muestra los ascendientes, descendientes y parejas registradas de la persona inicial con **Todos** los niveles. El primer clic en una persona abre su ficha. Si vuelves a pulsarla, el árbol se reorganiza y se centra en ella, igual que al usar **Centrar aquí**. Los controles de rama y el selector de niveles permiten acotar la vista. Todas las vistas incluyen las parejas registradas de las personas visibles, incluso al contraer una rama de descendencia.
 
+Para recorrer el árbol, arrastra el lienzo o desplázate con dos dedos en el trackpad. La rueda desplaza en vertical y **Mayús + rueda** en horizontal. Para cambiar el zoom en torno al puntero, usa **Ctrl + rueda** o **⌘ + rueda**. En pantalla táctil, arrastra con un dedo, haz **doble toque** en un hueco para acercar o encuadrar, mantén tras el doble toque y arrastra arriba/abajo para hacer zoom con un dedo, o usa dos dedos para pellizcar. Un toque detiene el desplazamiento por inercia.
+
+Con el lienzo enfocado, las **flechas** desplazan la vista y **Mayús + flecha** avanza tres cuartos de pantalla. Usa **+** y **−** para cambiar el zoom, **0** para encuadrar todo el árbol y **C** para volver a la persona central.
+
 ```sh
 npm run check
 npm test
@@ -25,6 +29,16 @@ npm run android:versions               # historial de versiones Android
 ```
 
 Sirve `dist/` desde un servidor estático que entregue `.wasm` con el tipo `application/wasm`. El workflow [`.github/workflows/pages.yml`](.github/workflows/pages.yml) compila y publica automáticamente la versión web en GitHub Pages (`https://carlosvidalivars.github.io/gedcom-viewer/`) en cada `push` a `main`. Para Windows y Linux usa `npm run tauri -- build` en el sistema de destino. Para móvil, instala el SDK correspondiente, ejecuta `npm run tauri -- android init` o `npm run tauri -- ios init` una vez y usa después `android dev`, `android build`, `ios dev` o `ios build`. El entorno de este proyecto permitió compilar macOS ARM64. Windows, Linux, Android e iOS quedan pendientes de validación en sus propios entornos. [Requisitos por plataforma de Tauri](https://v2.tauri.app/start/prerequisites/)
+
+## Mapa de antepasados
+
+El selector de mapas incluye tres vistas sin clave de API. Al cambiar de vista se conservan el encuadre, los filtros y la selección.
+
+- **Vintage** muestra la cartografía actual de [OpenFreeMap](https://openfreemap.org/) con un estilo propio de papel e impresión en tinta. Es la vista inicial.
+- **Histórico** usa [Woodblock de OpenHistoricalMap](https://wiki.openstreetmap.org/wiki/OpenHistoricalMap/Reuse) y sigue el año de la línea temporal. Cuando está cerrada, toma el punto medio entre las fechas de los eventos filtrados o 1850 si no hay fechas. La cobertura depende del lugar y la época.
+- **Archivo** superpone las primeras ediciones del [Mapa Topográfico Nacional de España](https://www.ign.es/web/ign/portal/ide-area-nodo-ide-ign) (MTN50, 1875–1968) a partir del nivel de zoom 9. La fecha depende de cada hoja. Vintage sigue visible fuera de la cobertura.
+
+Los números indican personas distintas por grupo. Pulsa un grupo para acercarte o consultar sus lugares al llegar al zoom máximo. Si falla el fondo vectorial o el dispositivo carece de WebGL 2, se intenta cargar OpenTopoMap. Sin conexión se usa el mapa local de Natural Earth.
 
 ## Datos de GitHub
 

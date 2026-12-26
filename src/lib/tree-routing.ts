@@ -3,6 +3,7 @@ import type { Layout, TreeNode, Union } from './types';
 export const bridgeHalfHeight = 8;
 export const laneSpacing = 14;
 const laneMargin = 20;
+const minClearance = 6;
 const maxPairGap = 44;
 const maxJoinedGap = 4;
 const joinedCaptionMargin = 0;
@@ -84,13 +85,18 @@ function orderLanes(buses: Bus[], count: number) {
   // Bound the pairwise work in unusually dense imported graphs.
   if (count < 2 || count > 64 || buses.length > 256) return;
   const costs = Array.from({ length: count }, () => Array<number>(count).fill(0));
-  const within = (bus: Bus, x: number) => x > bus.left && x < bus.right;
+  // A line through an endpoint looks like a shared connection and cannot
+  // be separated with a crossing gap. Prefer a clean interior crossing.
+  const crossingCost = (bus: Bus, x: number) => {
+    if (x < bus.left || x > bus.right) return 0;
+    return x === bus.left || x === bus.right ? 2 : 1;
+  };
   for (const a of buses) {
     for (const b of buses) {
-      if (a.lane === b.lane || a.right <= b.left || b.right <= a.left) continue;
+      if (a.lane === b.lane || a.right < b.left || b.right < a.left) continue;
       // Cost when a uses the lane farther from its attachment row.
-      costs[a.lane][b.lane] += Number(within(a, b.origin))
-        + a.attachments.filter(x => within(b, x)).length;
+      costs[a.lane][b.lane] += crossingCost(a, b.origin)
+        + a.attachments.reduce((sum, x) => sum + crossingCost(b, x), 0);
     }
   }
   const order = Array.from({ length: count }, (_, index) => index);
@@ -173,27 +179,47 @@ function reserveColumn(columns: Map<number, Column[]>, x: number, first: number,
   columns.set(bucket, occupants);
 }
 
-function findRiserX(nodesByRow: Map<number, TreeNode[]>, cardWidth: number, columns: Map<number, Column[]>,
+function mergeSpans(spans: Span[]) {
+  spans.sort((a, b) => a.left - b.left || a.right - b.right);
+  const merged: Span[] = [];
+  for (const interval of spans) {
+    const prev = merged[merged.length - 1];
+    if (prev && interval.left <= prev.right) prev.right = Math.max(prev.right, interval.right);
+    else merged.push(interval);
+  }
+  return merged;
+}
+
+function occupiedRows(nodes: TreeNode[], routes: Route[], cardWidth: number) {
+  const rows = new Map<number, Span[]>();
+  for (const { generation, x } of nodes) {
+    const row = rows.get(generation) ?? [];
+    row.push({ left: x - cardWidth / 2, right: x + cardWidth / 2 });
+    rows.set(generation, row);
+  }
+  // A bridge fills the gap between its two cards even without a child trunk.
+  // Include it before planning any routes so union order cannot affect clearance.
+  for (const { kind, adults } of routes) {
+    if (kind === 'bridge') rows.get(adults[0].node.generation)!.push(span(adults));
+  }
+  for (const [generation, row] of rows) rows.set(generation, mergeSpans(row));
+  return rows;
+}
+
+function findRiserX(rows: Map<number, Span[]>, columns: Map<number, Column[]>,
   fromRow: number, toRow: number, fromX: number, targetSpan: Span) {
   const targetX = Math.max(targetSpan.left, Math.min(targetSpan.right, fromX));
   const lo = Math.min(fromX, targetX);
   const hi = Math.max(fromX, targetX);
-  const halfW = cardWidth / 2;
 
   function pick(pad: number) {
     const blocked: Span[] = [];
     for (let g = toRow; g <= fromRow; g++) {
-      for (const node of nodesByRow.get(g) ?? []) {
-        blocked.push({ left: node.x - halfW - pad, right: node.x + halfW + pad });
+      for (const { left, right } of rows.get(g) ?? []) {
+        blocked.push({ left: left - pad, right: right + pad });
       }
     }
-    blocked.sort((a, b) => a.left - b.left || a.right - b.right);
-    const merged: Span[] = [];
-    for (const interval of blocked) {
-      const prev = merged[merged.length - 1];
-      if (prev && interval.left <= prev.right) prev.right = Math.max(prev.right, interval.right);
-      else merged.push({ ...interval });
-    }
+    const merged = mergeSpans(blocked);
     const gaps: Span[] = [];
     if (!merged.length) {
       gaps.push({ left: -Infinity, right: Infinity });
@@ -250,29 +276,38 @@ function findRiserX(nodesByRow: Map<number, TreeNode[]>, cardWidth: number, colu
         bestX = candidate;
       }
     }
-    return bestBacktrack < Infinity ? bestX : undefined;
+    if (bestBacktrack < Infinity) return bestX;
+
+    // All nearby lanes are taken. Continue beyond the outer edge instead
+    // of falling back to the blocked column through a card or bridge.
+    const edge = toward < 0 ? merged[0]?.left : merged.at(-1)?.right;
+    let outside = edge ?? fromX;
+    while (!columnFree(columns, outside, toRow, fromRow)) outside += toward * laneSpacing;
+    return outside;
   }
 
-  const x = pick(laneSpacing) ?? pick(6) ?? fromX;
+  const roomy = pick(laneSpacing);
+  // A compact row can have safe gaps narrower than a full lane. Try those
+  // before routing around the entire row.
+  const x = roomy >= lo && roomy <= hi ? roomy : pick(minClearance);
   reserveColumn(columns, x, toRow, fromRow);
   return x;
 }
 
-function isClearX(nodesByRow: Map<number, TreeNode[]>, cardWidth: number, x: number, toRow: number, fromRow: number) {
-  const halfW = cardWidth / 2 + 6;
-  const minX = x - halfW;
-  const maxX = x + halfW;
+function isClearX(rows: Map<number, Span[]>, x: number, toRow: number, fromRow: number) {
+  const minX = x - minClearance;
+  const maxX = x + minClearance;
   for (let g = toRow; g <= fromRow; g++) {
-    const row = nodesByRow.get(g);
+    const row = rows.get(g);
     if (!row?.length) continue;
     let low = 0;
     let high = row.length;
     while (low < high) {
       const mid = (low + high) >>> 1;
-      if (row[mid].x <= minX) low = mid + 1;
+      if (row[mid].right <= minX) low = mid + 1;
       else high = mid;
     }
-    if (low < row.length && row[low].x < maxX) return false;
+    if (low < row.length && row[low].left < maxX) return false;
   }
   return true;
 }
@@ -409,13 +444,7 @@ export function routeUnions(layout: Layout, cardWidth: number, cardHeight: numbe
   spacePorts(childPorts, cardWidth);
   const { positions: trunks, columns } = spaceTrunks(routes, cardWidth);
 
-  const nodesByRow = new Map<number, TreeNode[]>();
-  for (const node of layout.nodes) {
-    const group = nodesByRow.get(node.generation) ?? [];
-    group.push(node);
-    nodesByRow.set(node.generation, group);
-  }
-  for (const group of nodesByRow.values()) group.sort((a, b) => a.x - b.x);
+  const occupied = occupiedRows(layout.nodes, routes, cardWidth);
 
   const corridors = new Map<number, Corridor>();
   function corridorAt(row: number) {
@@ -437,8 +466,8 @@ export function routeUnions(layout: Layout, cardWidth: number, cardHeight: numbe
       let right = x;
       for (const adult of adults) {
         let dropX = adult.x;
-        if (adult.node.generation < row && !isClearX(nodesByRow, cardWidth, adult.x, adult.node.generation + 1, row)) {
-          dropX = findRiserX(nodesByRow, cardWidth, columns, row, adult.node.generation + 1, adult.x, { left: x, right: x });
+        if (adult.node.generation < row && !isClearX(occupied, adult.x, adult.node.generation + 1, row)) {
+          dropX = findRiserX(occupied, columns, row, adult.node.generation + 1, adult.x, { left: x, right: x });
           const jog: Bus = {
             left: Math.min(adult.x, dropX), right: Math.max(adult.x, dropX),
             row: adult.node.generation, lane: 0, origin: dropX, attachments: [adult.x],
@@ -471,9 +500,12 @@ export function routeUnions(layout: Layout, cardWidth: number, cardHeight: numbe
     const riserXs: number[] = [];
     for (const [childRow, ports] of childRows) {
       const portSpan = span(ports);
-      if (adults.length && childRow < row) {
-        // Exit downwards from parents into their lower corridor, then rise through a clear gap.
-        const riserX = findRiserX(nodesByRow, cardWidth, columns, row, childRow + 1, x, portSpan);
+      if (adults.length && (childRow < row ||
+        (childRow > row && !isClearX(occupied, x, row + 1, childRow)))) {
+        // A link can skip rows in either direction when relatives are reached
+        // at different depths. Turn in the parent corridor before crossing them.
+        const riserX = findRiserX(occupied, columns,
+          Math.max(row, childRow), Math.min(row, childRow) + 1, x, portSpan);
         const bus: ChildBus = {
           left: Math.min(portSpan.left, riserX), right: Math.max(portSpan.right, riserX),
           row: childRow, lane: 0, ports, origin: riserX, attachments: ports.map(port => port.x), riserX,
@@ -615,9 +647,9 @@ export function routeUnions(layout: Layout, cardWidth: number, cardHeight: numbe
     if (detour && detourY !== undefined) {
       bottom = Math.max(bottom, detourY);
       if (dedicatedDetour) {
-        const upwardPorts = branches.filter(b => b.riserX !== undefined).flatMap(b => b.ports);
+        const detourPorts = branches.filter(b => b.riserX !== undefined).flatMap(b => b.ports);
         const detourUncertain = unionUncertain
-          || (upwardPorts.length > 0 && upwardPorts.every(c => uncertainChildKeys.has(c.node.key)));
+          || (detourPorts.length > 0 && detourPorts.every(c => uncertainChildKeys.has(c.node.key)));
         pushPath([{ x: detour.left, y: detourY }, { x: detour.right, y: detourY }], detourUncertain);
       }
     }

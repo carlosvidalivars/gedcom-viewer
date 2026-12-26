@@ -1,6 +1,6 @@
 {
-  "latestVersion": "0.1.9",
-  "latestVersionCode": 1009,
+  "latestVersion": "0.1.13",
+  "latestVersionCode": 1013,
   "releases": [
     {
       "version": "0.1.1",
@@ -127,6 +127,62 @@
       "zipBytes": 6920724,
       "certSha256": "d54e18092d883ead7ae60749503bf2f6b91bc5791179483050289671ecfadb43",
       "note": "Visor PDF integrado, carga de fuentes más rápida y zoom fluido en la vista híbrida"
+    },
+    {
+      "version": "0.1.10",
+      "versionCode": 1010,
+      "builtAt": "2026-12-26T12:33:28.749Z",
+      "commit": "48d2113",
+      "branch": "feat/compact-tree-navigation",
+      "dirty": true,
+      "apkName": "Linaje-v0.1.10-arm64.apk",
+      "apkBytes": 14612824,
+      "zipName": "Linaje-v0.1.10-arm64.zip",
+      "zipBytes": 6922736,
+      "certSha256": "d54e18092d883ead7ae60749503bf2f6b91bc5791179483050289671ecfadb43",
+      "note": "Árbol más compacto, navegación mejorada y corrección de cruces con conectores de parejas"
+    },
+    {
+      "version": "0.1.11",
+      "versionCode": 1011,
+      "builtAt": "2026-12-26T12:48:10.763Z",
+      "commit": "48d2113",
+      "branch": "feat/compact-tree-navigation",
+      "dirty": true,
+      "apkName": "Linaje-v0.1.11-arm64.apk",
+      "apkBytes": 14612824,
+      "zipName": "Linaje-v0.1.11-arm64.zip",
+      "zipBytes": 6921228,
+      "certSha256": "d54e18092d883ead7ae60749503bf2f6b91bc5791179483050289671ecfadb43",
+      "note": "Posicionamiento original + mejoras de navegación y corrección de cruces"
+    },
+    {
+      "version": "0.1.12",
+      "versionCode": 1012,
+      "builtAt": "2026-12-26T14:10:46.945Z",
+      "commit": "48d2113",
+      "branch": "feat/compact-tree-navigation",
+      "dirty": true,
+      "apkName": "Linaje-v0.1.12-arm64.apk",
+      "apkBytes": 14616920,
+      "zipName": "Linaje-v0.1.12-arm64.zip",
+      "zipBytes": 6925570,
+      "certSha256": "d54e18092d883ead7ae60749503bf2f6b91bc5791179483050289671ecfadb43",
+      "note": "Mejoras móviles: arranque legible, tarjeta peek con saltos rápidos, guías de generación, HUD, doble toque y zoom con un dedo"
+    },
+    {
+      "version": "0.1.13",
+      "versionCode": 1013,
+      "builtAt": "2026-12-26T17:45:03.053Z",
+      "commit": "1fabde3",
+      "branch": "feat/compact-tree-navigation",
+      "dirty": true,
+      "apkName": "Linaje-v0.1.13-arm64.apk",
+      "apkBytes": 14960984,
+      "zipName": "Linaje-v0.1.13-arm64.zip",
+      "zipBytes": 7266616,
+      "certSha256": "d54e18092d883ead7ae60749503bf2f6b91bc5791179483050289671ecfadb43",
+      "note": "Mapas Vintage, Histórico y Archivo sin claves, agrupación de puntos y línea temporal sincronizada"
     }
   ]
 }
