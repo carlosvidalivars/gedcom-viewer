@@ -2,19 +2,20 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { bindTreeNavigation, limitPan } from '../src/lib/tree-navigation.ts';
 
-function controls() {
+function controls(overrides = {}) {
   const canvas = Object.assign(new EventTarget(), {
     clientWidth: 800, clientHeight: 600, style: {}, setAttribute() {}, setPointerCapture() {},
   });
-  const pans = [], zooms = [], taps = [];
+  const pans = [], zooms = [], taps = [], doubleTaps = [];
   const listener = new AbortController();
   const navigation = bindTreeNavigation(canvas, {
     point: ({ clientX: x, clientY: y }) => ({ x, y }),
     pan: (...args) => pans.push(args),
     zoom: (...args) => zooms.push(args),
-    tap: p => taps.push(p),
+    tap: (p, touch) => taps.push(overrides.withTouch ? { ...p, touch } : p),
+    doubleTap: overrides.doubleTap ?? (p => { doubleTaps.push(p); return true; }),
     hover() {},
-    stop: () => false,
+    stop: overrides.stop ?? (() => false),
   }, listener.signal);
   function send(type, props = {}, time = 0) {
     const event = Object.assign(new Event(type, { cancelable: true }), {
@@ -25,7 +26,7 @@ function controls() {
     canvas.dispatchEvent(event);
     return event.defaultPrevented;
   }
-  return { send, pans, zooms, taps, navigation, listener, canvas };
+  return { send, pans, zooms, taps, doubleTaps, navigation, listener, canvas };
 }
 
 test('two-axis scroll and Shift+wheel pan without zoom, including line and page units', () => {
@@ -122,4 +123,45 @@ test('panning leaves a visible part of the tree and preserves the scale', () => 
     assert.ok(x + box.left * scale < 800 && x + box.right * scale > 0);
     assert.ok(y + box.top * scale < 600 && y + box.bottom * scale > 0);
   }
+});
+
+test('tapping to stop an active inertia swipe neither taps a card nor restarts inertia', () => {
+  const { send, pans, taps } = controls({ stop: () => true });
+  send('pointerdown', { clientX: 100, clientY: 120 }, 100);
+  // Slight finger jitter under the 10px touch threshold while stopping momentum.
+  send('pointermove', { clientX: 106, clientY: 121 }, 112);
+  send('pointerup', { clientX: 107, clientY: 121 }, 118);
+  assert.deepEqual(taps, []);
+  assert.deepEqual(pans, []);
+});
+
+test('double-tap zooms on empty canvas, falls back to tap on cards, and double-tap+drag zooms with one finger', () => {
+  const empty = controls();
+  empty.send('pointerdown', { clientX: 150, clientY: 160 }, 10);
+  empty.send('pointerup', { clientX: 150, clientY: 160 }, 40);
+  empty.send('pointerdown', { clientX: 154, clientY: 162 }, 180);
+  empty.send('pointerup', { clientX: 154, clientY: 162 }, 210);
+  assert.equal(empty.taps.length, 1);
+  assert.deepEqual(empty.doubleTaps, [{ x: 154, y: 162 }]);
+
+  const card = controls({ doubleTap: () => false, withTouch: true });
+  card.send('pointerdown', { clientX: 150, clientY: 160 }, 10);
+  card.send('pointerup', { clientX: 150, clientY: 160 }, 40);
+  card.send('pointerdown', { clientX: 152, clientY: 160 }, 180);
+  card.send('pointerup', { clientX: 152, clientY: 160 }, 210);
+  assert.equal(card.taps.length, 2);
+  assert.equal(card.taps[1].touch, true);
+
+  const oneFinger = controls();
+  oneFinger.send('pointerdown', { clientX: 200, clientY: 200 }, 10);
+  oneFinger.send('pointerup', { clientX: 200, clientY: 200 }, 40);
+  oneFinger.send('pointerdown', { clientX: 202, clientY: 202 }, 170);
+  oneFinger.send('pointermove', { clientX: 202, clientY: 230 }, 200);
+  oneFinger.send('pointermove', { clientX: 202, clientY: 180 }, 240);
+  oneFinger.send('pointerup', { clientX: 202, clientY: 180 }, 260);
+  assert.equal(oneFinger.pans.length, 0);
+  assert.equal(oneFinger.doubleTaps.length, 0);
+  assert.equal(oneFinger.taps.length, 1);
+  assert.ok(oneFinger.zooms[0][0] > 1 && oneFinger.zooms[1][0] < 1);
+  assert.deepEqual(oneFinger.zooms[0].slice(1), [202, 202]);
 });

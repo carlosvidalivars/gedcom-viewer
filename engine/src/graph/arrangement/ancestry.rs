@@ -1,4 +1,4 @@
-use super::{FAMILY_COLUMN, Links, center};
+use super::{COLUMN, FAMILY_GAP, Links, center};
 use std::collections::{BTreeMap, VecDeque};
 
 type Span = (f32, f32);
@@ -15,7 +15,7 @@ impl Contour {
             .iter()
             .zip(&right.rows)
             .map(|(&(_, left_end), &(right_start, _))| {
-                left_end + self.offset + FAMILY_COLUMN - right_start - right.offset
+                left_end + self.offset + COLUMN + FAMILY_GAP - right_start - right.offset
             })
             .fold(f32::NEG_INFINITY, f32::max)
     }

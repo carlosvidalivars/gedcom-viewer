@@ -23,14 +23,20 @@ type Navigation = {
   pan: (dx: number, dy: number, duration?: number) => void;
   zoom: (factor: number, x: number, y: number) => void;
   hover: (point?: Point, mouse?: boolean) => void;
-  tap: (point: Point) => void;
+  tap: (point: Point, touch: boolean) => void;
+  doubleTap?: (point: Point) => boolean;
 };
 
 export function bindTreeNavigation(canvas: HTMLCanvasElement, actions: Navigation, signal: AbortSignal) {
   const pointers = new Map<number, Point>();
   let origin: Point;
+  let downAt = 0;
   let dragging = false;
+  let suppressTap = false;
   let samples: (Point & { at: number })[] = [];
+  let lastTap: (Point & { at: number }) | undefined;
+  let doubleTapOrigin: Point | undefined;
+  let oneFingerZoom = false;
 
   canvas.addEventListener('wheel', event => {
     event.preventDefault();
@@ -68,8 +74,23 @@ export function bindTreeNavigation(canvas: HTMLCanvasElement, actions: Navigatio
     actions.hover();
     const stoppedSwipe = actions.stop();
     origin = actions.point(event);
-    dragging = stoppedSwipe || pointers.size > 0 || event.button === 1;
-    samples = event.pointerType === 'touch' && !pointers.size ? [{ ...origin, at: event.timeStamp }] : [];
+    downAt = event.timeStamp;
+    const isMulti = pointers.size > 0;
+    const isTouch = event.pointerType === 'touch';
+    // Stopping an active swipe must suppress accidental card selection,
+    // without bypassing the drag threshold or re-triggering inertia on release.
+    suppressTap = stoppedSwipe || isMulti || event.button === 1;
+    dragging = isMulti || event.button === 1;
+    oneFingerZoom = false;
+    if (isMulti || stoppedSwipe || !isTouch) {
+      doubleTapOrigin = undefined;
+      if (isMulti || stoppedSwipe) lastTap = undefined;
+    } else if (lastTap && event.timeStamp - lastTap.at <= 320 && Math.hypot(origin.x - lastTap.x, origin.y - lastTap.y) <= 32) {
+      doubleTapOrigin = origin;
+    } else {
+      doubleTapOrigin = undefined;
+    }
+    samples = [];
     pointers.set(event.pointerId, origin);
     canvas.style.cursor = 'grabbing';
   }, { signal });
@@ -83,6 +104,12 @@ export function bindTreeNavigation(canvas: HTMLCanvasElement, actions: Navigatio
     }
     pointers.set(event.pointerId, next);
     if (pointers.size > 1) {
+      dragging = true;
+      suppressTap = true;
+      doubleTapOrigin = undefined;
+      oneFingerZoom = false;
+      lastTap = undefined;
+      samples = [];
       const [[a, first], [b, second]] = pointers;
       if (event.pointerId !== a && event.pointerId !== b) return;
       const other = event.pointerId === a ? second : first;
@@ -94,13 +121,46 @@ export function bindTreeNavigation(canvas: HTMLCanvasElement, actions: Navigatio
       actions.pan((next.x - before.x) / 2, (next.y - before.y) / 2);
       return;
     }
+
+    // One-finger zoom: double-tap and drag vertically (down zooms in, up zooms out).
+    // A predominantly horizontal drag cancels one-finger zoom and falls through to normal panning.
+    if (doubleTapOrigin && event.pointerType === 'touch') {
+      if (!oneFingerZoom) {
+        const dx0 = next.x - origin.x;
+        const dy0 = next.y - origin.y;
+        if (Math.hypot(dx0, dy0) < 8) return;
+        if (Math.abs(dy0) >= Math.abs(dx0)) {
+          oneFingerZoom = true;
+          dragging = true;
+          suppressTap = true;
+          lastTap = undefined;
+          samples = [];
+        } else {
+          doubleTapOrigin = undefined;
+        }
+      }
+      if (oneFingerZoom && doubleTapOrigin) {
+        const dy = next.y - before.y;
+        if (dy !== 0) {
+          actions.zoom(Math.exp(Math.max(-0.4, Math.min(0.4, dy * 0.008))), doubleTapOrigin.x, doubleTapOrigin.y);
+        }
+        return;
+      }
+    }
+
     // Measure displacement from the press, not cumulative jitter. Apply the
     // entire first movement once a drag has actually started.
     const from = dragging ? before : origin;
     const dx = next.x - from.x;
     const dy = next.y - from.y;
-    if (!dragging && Math.hypot(dx, dy) < (event.pointerType === 'touch' ? 10 : 5)) return;
-    dragging = true;
+    const threshold = event.pointerType === 'touch' ? 10 : 5;
+    if (!dragging && Math.hypot(dx, dy) < threshold) return;
+    if (!dragging) {
+      dragging = true;
+      suppressTap = true;
+      lastTap = undefined;
+      if (event.pointerType === 'touch') samples = [{ ...origin, at: downAt }];
+    }
     if (!dx && !dy) return;
     actions.pan(dx, dy);
     if (event.pointerType === 'touch') {
@@ -112,17 +172,50 @@ export function bindTreeNavigation(canvas: HTMLCanvasElement, actions: Navigatio
   function release(event: PointerEvent) {
     if (!pointers.delete(event.pointerId)) return;
     canvas.style.cursor = pointers.size ? 'grabbing' : 'grab';
-    if (event.type !== 'pointerup' || pointers.size) return;
-    if (!dragging) {
-      actions.tap(actions.point(event));
+    if (event.type !== 'pointerup' || pointers.size) {
+      if (!pointers.size) {
+        doubleTapOrigin = undefined;
+        oneFingerZoom = false;
+        lastTap = undefined;
+      }
       return;
     }
+    if (oneFingerZoom) {
+      oneFingerZoom = false;
+      doubleTapOrigin = undefined;
+      lastTap = undefined;
+      return;
+    }
+    if (!dragging) {
+      const tapPoint = actions.point(event);
+      const isTouch = event.pointerType === 'touch';
+      const hadDoubleTap = Boolean(doubleTapOrigin);
+      doubleTapOrigin = undefined;
+      if (suppressTap) {
+        lastTap = undefined;
+        return;
+      }
+      if (hadDoubleTap && actions.doubleTap) {
+        lastTap = undefined;
+        if (actions.doubleTap(tapPoint)) return;
+      } else if (isTouch) {
+        lastTap = { ...tapPoint, at: event.timeStamp };
+      } else {
+        lastTap = undefined;
+      }
+      actions.tap(tapPoint, isTouch);
+      return;
+    }
+    doubleTapOrigin = undefined;
+    lastTap = undefined;
+    if (samples.length < 2) return;
     const first = samples[0];
     const last = samples.at(-1);
     if (!first || !last || event.timeStamp - last.at > 50) return;
     const elapsed = Math.max(16, event.timeStamp - first.at);
     const dx = last.x - first.x;
     const dy = last.y - first.y;
+    if (Math.hypot(dx, dy) < 10) return;
     const speed = Math.hypot(dx, dy) / elapsed;
     if (speed < 0.25) return;
     // Cubic ease-out starts at three times the average speed.

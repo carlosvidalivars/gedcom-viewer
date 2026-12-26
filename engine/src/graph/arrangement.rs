@@ -3,12 +3,10 @@ mod ancestry;
 use super::Union;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-// Match cardW in person-card.ts. Leave room for the bridge between partners
-// and distinguish adjacent households from siblings within the same block.
-const CARD_WIDTH: f32 = 258.0;
-const MARRIED_COLUMN: f32 = CARD_WIDTH + 2.0;
-const COLUMN: f32 = CARD_WIDTH + 16.0;
-const FAMILY_COLUMN: f32 = CARD_WIDTH + 34.0;
+const COLUMN: f32 = 300.0;
+// Person cards are 258 units wide in the renderer.
+const MARRIED_COLUMN: f32 = 260.0;
+const FAMILY_GAP: f32 = 56.0;
 const CROSSING_COST: f64 = 180.0;
 
 type Links<'a> = BTreeMap<i32, Vec<(&'a [usize], usize)>>;
@@ -110,11 +108,10 @@ pub(super) fn positions(
     }
     let sibling_order = sibling_block_order(generations, unions, &block_of);
 
-    let packing = Packing::new(&blocks, unions, generations.len());
     let mut x = vec![0.0; generations.len()];
     let mut targets = vec![0.0; blocks.len()];
     for row in rows.values() {
-        packing.pack(row, &targets, &mut x);
+        pack(row, &blocks, &targets, &mut x);
     }
 
     let mut links = Links::new();
@@ -152,7 +149,7 @@ pub(super) fn positions(
         align_blocks(
             &align_index,
             &mut rows_scratch,
-            &packing,
+            &blocks,
             &sibling_order,
             &mut align_targets,
             &mut align_rank,
@@ -206,15 +203,17 @@ pub(super) fn positions(
         }
 
         for (id, block) in blocks.iter().enumerate() {
+            let middle = (block.len() - 1) as f32 * COLUMN / 2.0;
             targets[id] = block
                 .iter()
-                .map(|&node| sums[node] / weights[node])
+                .enumerate()
+                .map(|(slot, &node)| sums[node] / weights[node] + middle - slot as f32 * COLUMN)
                 .sum::<f32>()
                 / block.len() as f32;
         }
         for row in rows.values_mut() {
             row.sort_by(|&a, &b| targets[a].total_cmp(&targets[b]));
-            packing.pack(row, &targets, &mut x);
+            pack(row, &blocks, &targets, &mut x);
         }
         consider(&x, &rows);
     }
@@ -226,7 +225,7 @@ pub(super) fn positions(
             if let Some(row) = rows.get_mut(&generation) {
                 order_layer(
                     row,
-                    &packing,
+                    &blocks,
                     layer,
                     true,
                     &mut x,
@@ -240,7 +239,7 @@ pub(super) fn positions(
             if let Some(row) = rows.get_mut(&(generation + 1)) {
                 order_layer(
                     row,
-                    &packing,
+                    &blocks,
                     layer,
                     false,
                     &mut x,
@@ -255,80 +254,59 @@ pub(super) fn positions(
     if !direct_ancestry {
         align_descendant_blocks(
             &mut rows,
-            &packing,
+            &blocks,
             &block_of,
             &sibling_order,
             links.range(..0),
             &mut best,
         );
     }
+    compact_married_partners(&blocks, unions, &mut best);
     if direct_ancestry {
         ancestry::pack_ancestors(&rows, &blocks, &links, &mut best);
     }
     if !ancestry::pack_descendants(&rows, &blocks, &links, &mut best) {
         align_descendant_blocks(
             &mut rows,
-            &packing,
+            &blocks,
             &block_of,
             &sibling_order,
             links.range(0..),
             &mut best,
         );
+        compact_married_partners(&blocks, unions, &mut best);
     }
-    shorten_long_links(&mut rows, &blocks, &block_of, &links, &mut best);
     best
 }
 
-// A very wide outer generation can leave a large empty gap between the
-// grandparents, even when their children sit side by side. Share the excess
-// run with the next generation, keeping short, centered branches intact.
-fn shorten_long_links(
-    rows: &mut BTreeMap<i32, Vec<usize>>,
-    blocks: &[Vec<usize>],
-    block_of: &[usize],
-    links: &Links<'_>,
-    x: &mut [f32],
-) {
-    let mut inward = vec![(0.0_f32, 0.0_f32); blocks.len()];
-    let mut outward = vec![2.0 * COLUMN; blocks.len()];
-    for (&generation, layer) in links {
-        for &(parents, child) in layer {
-            let parent = block_of[parents[0]];
-            let dx = x[child] - center(parents, x).unwrap();
-            let (near, far, delta) = if generation < 0 {
-                (block_of[child], parent, dx)
-            } else {
-                (parent, block_of[child], -dx)
-            };
-            inward[far].0 = inward[far].0.min(delta);
-            inward[far].1 = inward[far].1.max(delta);
-            outward[near] = outward[near].max(delta.abs());
-        }
+fn compact_married_partners(blocks: &[Vec<usize>], unions: &[Union<'_>], x: &mut [f32]) {
+    let married: BTreeSet<_> = unions
+        .iter()
+        .filter(|family| family.married && family.adults.len() == 2)
+        .map(|family| {
+            let a = family.adults[0];
+            let b = family.adults[1];
+            (a.min(b), a.max(b))
+        })
+        .collect();
+    if married.is_empty() {
+        return;
     }
-
-    let mut shifts = vec![0.0; blocks.len()];
-    for row in rows.values_mut() {
-        for &id in row.iter() {
-            let (left, right) = inward[id];
-            let limit = outward[id];
-            shifts[id] = ((left + limit).min(0.0) + (right - limit).max(0.0)) / 2.0;
+    for block in blocks {
+        let mut reduction = 0.0;
+        let mut prev_x = x[block[0]];
+        for (&a, &b) in block.iter().zip(block.iter().skip(1)) {
+            let current_x = x[b];
+            if married.contains(&(a.min(b), a.max(b))) {
+                reduction += (current_x - prev_x - MARRIED_COLUMN).max(0.0);
+            }
+            prev_x = current_x;
+            x[b] -= reduction;
         }
-        if row.iter().all(|&id| shifts[id] == 0.0) {
-            continue;
-        }
-        // Use the winning layout's order. Each neighbor can take up to half
-        // the free space, so even simultaneous moves leave the family gap.
-        row.sort_by(|&a, &b| x[blocks[a][0]].total_cmp(&x[blocks[b][0]]));
-        for pair in row.windows(2) {
-            let (a, b) = (pair[0], pair[1]);
-            let gap = x[blocks[b][0]] - x[*blocks[a].last().unwrap()];
-            let room = (gap - FAMILY_COLUMN).max(0.0) / 2.0;
-            shifts[a] = shifts[a].min(room);
-            shifts[b] = shifts[b].max(-room);
-        }
-        for &id in row.iter() {
-            for &person in &blocks[id] {
-                x[person] += shifts[id];
+        // Shrinking around the existing center keeps neighboring households clear.
+        if reduction > 0.0 {
+            for &person in block {
+                x[person] += reduction / 2.0;
             }
         }
     }
@@ -336,7 +314,7 @@ fn shorten_long_links(
 
 fn order_layer(
     row: &mut [usize],
-    packing: &Packing<'_>,
+    blocks: &[Vec<usize>],
     links: &[(&[usize], usize)],
     parents: bool,
     x: &mut [f32],
@@ -344,7 +322,6 @@ fn order_layer(
     sums: &mut [f32],
     weights: &mut [f32],
 ) {
-    let blocks = packing.blocks;
     for &i in row.iter().flat_map(|&id| &blocks[id]) {
         sums[i] = x[i] * 0.15;
         weights[i] = 0.15;
@@ -365,7 +342,7 @@ fn order_layer(
         targets[id] = block.iter().map(|&i| sums[i] / weights[i]).sum::<f32>() / block.len() as f32;
     }
     row.sort_by(|&a, &b| targets[a].total_cmp(&targets[b]));
-    packing.pack(row, targets, x);
+    pack(row, blocks, targets, x);
 }
 
 fn crossings(
@@ -437,13 +414,12 @@ fn sibling_block_order(
 
 fn align_descendant_blocks<'a>(
     rows: &mut BTreeMap<i32, Vec<usize>>,
-    packing: &Packing<'_>,
+    blocks: &[Vec<usize>],
     block_of: &[usize],
     sibling_order: &BlockOrder,
     links: impl Iterator<Item = (&'a i32, &'a Vec<(&'a [usize], usize)>)>,
     x: &mut [f32],
 ) {
-    let blocks = packing.blocks;
     let mut attachments = vec![(0.0, 0.0, 0); blocks.len()];
     let mut origins = vec![0.0; blocks.len()];
     let mut targets = vec![0.0; blocks.len()];
@@ -477,7 +453,7 @@ fn align_descendant_blocks<'a>(
         if let Some(order) = sibling_order.get(&generation) {
             enforce_order(row, order, &[], &mut rank);
         }
-        packing.pack(row, &targets, x);
+        pack(row, blocks, &targets, x);
     }
 }
 
@@ -517,13 +493,12 @@ impl AlignIndex {
 fn align_blocks(
     index: &AlignIndex,
     rows: &mut BTreeMap<i32, Vec<usize>>,
-    packing: &Packing<'_>,
+    blocks: &[Vec<usize>],
     sibling_order: &BlockOrder,
     targets: &mut [f32],
     rank: &mut [usize],
     x: &mut [f32],
 ) {
-    let blocks = packing.blocks;
     for (id, block) in blocks.iter().enumerate() {
         targets[id] = center(block, x).unwrap();
     }
@@ -550,7 +525,7 @@ fn align_blocks(
 
         row.sort_by(|&a, &b| targets[a].total_cmp(&targets[b]));
         if enforce_order(row, sibling_order, &parent_order, rank) {
-            packing.pack(row, targets, x);
+            pack(row, blocks, targets, x);
         }
     }
 }
@@ -673,78 +648,42 @@ impl Pool {
     }
 }
 
-// Keep the true width of each household throughout ordering and alignment.
-// Shrinking marriages after packing left unused space on both sides.
-struct Packing<'a> {
-    blocks: &'a [Vec<usize>],
-    offsets: Vec<f32>,
-}
-
-impl<'a> Packing<'a> {
-    fn new(blocks: &'a [Vec<usize>], unions: &[Union<'_>], count: usize) -> Self {
-        let married: BTreeSet<_> = unions
-            .iter()
-            .filter(|family| family.married && family.adults.len() == 2)
-            .map(|family| {
-                let a = family.adults[0];
-                let b = family.adults[1];
-                (a.min(b), a.max(b))
-            })
-            .collect();
-        let mut offsets = vec![0.0; count];
-        for block in blocks {
-            for pair in block.windows(2) {
-                let (a, b) = (pair[0], pair[1]);
-                let distance = if married.contains(&(a.min(b), a.max(b))) {
-                    MARRIED_COLUMN
-                } else {
-                    COLUMN
-                };
-                offsets[b] = offsets[a] + distance;
+// Fit preferred positions while enforcing a full card slot between neighbors.
+// Pooling adjacent groups lets a narrow row sit above its own branch.
+fn pack(row: &[usize], blocks: &[Vec<usize>], targets: &[f32], x: &mut [f32]) {
+    let mut pools: Vec<Pool> = Vec::new();
+    let mut first = 0.0;
+    for (start, &id) in row.iter().enumerate() {
+        let weight = blocks[id].len() as f32;
+        let middle = first + (weight - 1.0) * COLUMN / 2.0;
+        let total = (targets[id] - middle) * weight;
+        pools.push(Pool {
+            start,
+            total,
+            weight,
+        });
+        first += weight * COLUMN + FAMILY_GAP;
+        while pools.len() >= 2 {
+            let len = pools.len();
+            if pools[len - 2].mean() <= pools[len - 1].mean() {
+                break;
             }
+            let right = pools.pop().unwrap();
+            let left = pools.last_mut().unwrap();
+            left.total += right.total;
+            left.weight += right.weight;
         }
-        Self { blocks, offsets }
     }
-
-    // Fit preferred positions while enforcing a full card slot between neighbors.
-    // Pooling adjacent groups lets a narrow row sit above its own branch.
-    fn pack(&self, row: &[usize], targets: &[f32], x: &mut [f32]) {
-        let mut pools: Vec<Pool> = Vec::new();
-        let mut first = 0.0;
-        for (start, &id) in row.iter().enumerate() {
-            let block = &self.blocks[id];
-            let weight = block.len() as f32;
-            let span = self.offsets[*block.last().unwrap()];
-            let middle = first + span / 2.0;
-            let total = (targets[id] - middle) * weight;
-            pools.push(Pool {
-                start,
-                total,
-                weight,
-            });
-            first += span + FAMILY_COLUMN;
-            while pools.len() >= 2 {
-                let len = pools.len();
-                if pools[len - 2].mean() <= pools[len - 1].mean() {
-                    break;
-                }
-                let right = pools.pop().unwrap();
-                let left = pools.last_mut().unwrap();
-                left.total += right.total;
-                left.weight += right.weight;
+    let mut slot = 0.0;
+    for (index, pool) in pools.iter().enumerate() {
+        let end = pools.get(index + 1).map_or(row.len(), |next| next.start);
+        let offset = pool.mean();
+        for &id in &row[pool.start..end] {
+            for &node in &blocks[id] {
+                x[node] = offset + slot;
+                slot += COLUMN;
             }
-        }
-        let mut slot = 0.0;
-        for (index, pool) in pools.iter().enumerate() {
-            let end = pools.get(index + 1).map_or(row.len(), |next| next.start);
-            let offset = pool.mean();
-            for &id in &row[pool.start..end] {
-                let block = &self.blocks[id];
-                for &node in block {
-                    x[node] = offset + slot + self.offsets[node];
-                }
-                slot += self.offsets[*block.last().unwrap()] + FAMILY_COLUMN;
-            }
+            slot += FAMILY_GAP;
         }
     }
 }
