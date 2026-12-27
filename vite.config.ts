@@ -5,6 +5,8 @@ import tailwindcss from '@tailwindcss/vite';
 
 export default defineConfig({
   base: './',
+  // Use the packaged worker in Tauri, where worker-src is restricted to self.
+  resolve: { alias: [{ find: /^maplibre-gl$/, replacement: 'maplibre-gl/dist/maplibre-gl-csp.js' }] },
   plugins: [tailwindcss(), svelte(), {
     // PDF.js requests these assets by their original names, including offline in Tauri.
     name: 'pdf-assets',

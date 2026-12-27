@@ -86,20 +86,63 @@
     };
   });
 
-  let swipeStart: { x: number; y: number } | undefined;
+  let panelEl: HTMLElement | undefined;
+  let dragY = $state(0);
+  let draggingSheet = $state(false);
+  let swipeStart: { x: number; y: number; at: number } | undefined;
 
-  function beginSwipe(event: TouchEvent) {
+  function portraitSheet() {
+    return matchMedia('(max-width: 680px) and (orientation: portrait)').matches;
+  }
+
+  function beginSwipe(event: TouchEvent, requireScrollTop = false) {
+    if (event.touches.length !== 1 || !portraitSheet()) {
+      swipeStart = undefined;
+      return;
+    }
+    if (requireScrollTop && (panelEl?.scrollTop ?? 0) > 2) {
+      swipeStart = undefined;
+      return;
+    }
     const finger = event.touches[0];
-    swipeStart = event.touches.length === 1 ? { x: finger.clientX, y: finger.clientY } : undefined;
+    swipeStart = { x: finger.clientX, y: finger.clientY, at: event.timeStamp };
+  }
+
+  function moveSwipe(event: TouchEvent) {
+    if (!swipeStart || event.touches.length !== 1) return;
+    const finger = event.touches[0];
+    const dx = finger.clientX - swipeStart.x;
+    const dy = finger.clientY - swipeStart.y;
+    if (!draggingSheet) {
+      if (dy < 8) {
+        if (dy < -8) swipeStart = undefined;
+        return;
+      }
+      if (Math.abs(dx) > dy) {
+        swipeStart = undefined;
+        return;
+      }
+      draggingSheet = true;
+    }
+    if (event.cancelable) event.preventDefault();
+    dragY = Math.max(0, dy);
   }
 
   function endSwipe(event: TouchEvent) {
     const start = swipeStart;
     swipeStart = undefined;
-    if (!start || event.touches.length || !matchMedia('(max-width: 680px) and (orientation: portrait)').matches) return;
+    if (!start || !draggingSheet) {
+      draggingSheet = false;
+      dragY = 0;
+      return;
+    }
     const finger = event.changedTouches[0];
-    const down = finger.clientY - start.y;
-    if (down > 55 && down > Math.abs(finger.clientX - start.x)) close();
+    const down = finger ? finger.clientY - start.y : dragY;
+    const elapsed = Math.max(16, event.timeStamp - start.at);
+    const velocity = down / elapsed;
+    draggingSheet = false;
+    dragY = 0;
+    if (down > 90 || (down > 36 && velocity > 0.45)) close();
   }
 </script>
 
@@ -119,8 +162,21 @@
   </div>
 {/snippet}
 
-<aside class="person-panel" aria-label="Ficha de persona">
-  <div class="panel-bar" role="presentation" ontouchstart={beginSwipe} ontouchend={endSwipe} ontouchcancel={() => { swipeStart = undefined; }}>
+<aside
+  bind:this={panelEl}
+  class="person-panel"
+  class:is-dragging={draggingSheet}
+  aria-label="Ficha de persona"
+  style={dragY > 0 ? `transform: translateY(${Math.round(dragY)}px)` : undefined}
+>
+  <div
+    class="panel-bar"
+    role="presentation"
+    ontouchstart={(event) => beginSwipe(event, false)}
+    ontouchmove={moveSwipe}
+    ontouchend={endSwipe}
+    ontouchcancel={() => { swipeStart = undefined; draggingSheet = false; dragY = 0; }}
+  >
     <span><Fingerprint size={16} /> Ficha personal</span>
     <div class="panel-bar-actions">
       {#if goBack && goForward && (canBack || canForward)}
@@ -131,7 +187,14 @@
     </div>
   </div>
   {#if details}
-    <div class="profile">
+    <div
+      class="profile"
+      role="presentation"
+      ontouchstart={(event) => beginSwipe(event, true)}
+      ontouchmove={moveSwipe}
+      ontouchend={endSwipe}
+      ontouchcancel={() => { swipeStart = undefined; draggingSheet = false; dragY = 0; }}
+    >
       {#if portraitUrl}
         <img class="profile-avatar" src={portraitUrl} alt={displayName(details)} referrerpolicy="no-referrer" onerror={() => { portraitUrl = undefined; }} />
       {/if}

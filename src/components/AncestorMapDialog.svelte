@@ -2,7 +2,8 @@
   import { onMount, tick } from 'svelte';
   import L from 'leaflet';
   import 'leaflet/dist/leaflet.css';
-  import { mapBackground } from '../lib/map-background';
+  import { groupMapLocations, MAP_CLUSTER_DISTANCE } from '../lib/map-clusters';
+  import { mapBackground, type MapSource, type MapStatus } from '../lib/map-background';
   import AlertCircle from '@lucide/svelte/icons/circle-exclamation-point';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import Clock from '@lucide/svelte/icons/clock';
@@ -20,6 +21,7 @@
   import {
     TIMELINE_WINDOW_HALF_YEARS,
     buildYearHistogram,
+    historicalMapYear,
     isYearVisible,
     resolveEntryYear,
     type TimelineMode,
@@ -44,7 +46,6 @@
     title: string;
     entries: MappedEntry[];
     peopleCount: number;
-    ancestorCount: number;
     hasCentral: boolean;
     minGeneration: number;
   };
@@ -60,14 +61,17 @@
   const headingId = $props.id();
   let dialog: HTMLDialogElement;
   let mapHost: HTMLDivElement;
-  let map: L.Map | undefined;
-  let basic = $state(false);
+  let map = $state.raw<L.Map>();
+  let zoom = $state(5);
+  let maxZoom = $state(19);
+  let groupKey = $state<string | null>(null);
+  let mapSource = $state<MapSource>('vintage');
+  let mapStatus = $state<MapStatus>('ready');
   let background: ReturnType<typeof mapBackground> | undefined;
   type MarkerRecord = {
     marker: L.Marker;
     count: number;
-    hasCentral: boolean;
-    title: string;
+    label: string;
   };
   let markerLayer: L.LayerGroup | undefined;
   let routeLayer: L.LayerGroup | undefined;
@@ -196,16 +200,22 @@
       }
     }
     const available = years.length >= 2 && maxYear > minYear;
-    const min = available ? minYear : 0;
-    const max = available ? maxYear : 0;
     return {
       available,
-      minYear: min,
-      maxYear: max,
+      minYear,
+      maxYear,
       datedCount: years.length,
       undatedCount,
-      histogram: available ? buildYearHistogram(years, min, max, 32) : [],
+      histogram: available ? buildYearHistogram(years, minYear, maxYear, 32) : [],
     };
+  });
+
+  const mapYear = $derived(historicalMapYear(
+    timelineOpen && timelineBounds.available ? timelineYear : null,
+    timelineBounds.minYear, timelineBounds.maxYear,
+  ));
+  $effect(() => {
+    if (map) background?.update(mapSource, mapSource === 'historical' ? mapYear : 0);
   });
 
   const visibleEntries = $derived.by(() => {
@@ -215,48 +225,31 @@
   });
 
   function buildClusters(entries: MappedEntry[]): LocationCluster[] {
-    const groups = new Map<string, {
-      latSum: number;
-      lngSum: number;
-      entries: MappedEntry[];
-      placeNames: string[];
-    }>();
-
+    // Keep distinct coordinates available at street level. Only the map
+    // combines neighbouring locations, never the list or timeline totals.
+    const groups = new Map<string, MappedEntry[]>();
     for (const entry of entries) {
-      // Group points within ~110m so venues in the same town cluster cleanly
-      const key = `${entry.lat.toFixed(3)},${entry.lng.toFixed(3)}`;
-      let group = groups.get(key);
-      if (!group) {
-        group = { latSum: 0, lngSum: 0, entries: [], placeNames: [] };
-        groups.set(key, group);
-      }
-      group.latSum += entry.lat;
-      group.lngSum += entry.lng;
-      group.entries.push(entry);
-      group.placeNames.push(entry.event.place);
+      const key = `${entry.lat},${entry.lng}`;
+      const group = groups.get(key);
+      if (group) group.push(entry);
+      else groups.set(key, [entry]);
     }
 
     const list: LocationCluster[] = [];
-    for (const [key, group] of groups.entries()) {
-      const count = group.entries.length;
-      const lat = group.latSum / count;
-      const lng = group.lngSum / count;
-
-      // Pick the shortest place name in the cluster as the clean locality title
-      const title = [...group.placeNames].sort((a, b) => a.length - b.length)[0] ?? '';
-
-      group.entries.sort((a, b) =>
+    for (const [key, items] of groups) {
+      const { lat, lng } = items[0];
+      const title = items.reduce((name, e) =>
+        e.event.place.length < name.length ? e.event.place : name, items[0].event.place);
+      items.sort((a, b) =>
         a.person.generation - b.person.generation
         || a.person.name.localeCompare(b.person.name, 'es'),
       );
 
       const uniquePeople = new Set<string>();
-      const uniqueAncestors = new Set<string>();
       let hasCentral = false;
       let minGeneration = Infinity;
-      for (const entry of group.entries) {
+      for (const entry of items) {
         uniquePeople.add(entry.person.id);
-        if (entry.person.generation > 0) uniqueAncestors.add(entry.person.id);
         if (entry.person.generation === 0) hasCentral = true;
         if (entry.person.generation < minGeneration) minGeneration = entry.person.generation;
       }
@@ -266,9 +259,8 @@
         lat,
         lng,
         title,
-        entries: group.entries,
+        entries: items,
         peopleCount: uniquePeople.size,
-        ancestorCount: uniqueAncestors.size,
         hasCentral,
         minGeneration,
       });
@@ -284,6 +276,31 @@
 
   const allClusters = $derived(buildClusters(allResolvedEntries));
   const clusters = $derived(timelineOpen && timelineBounds.available ? buildClusters(visibleEntries) : allClusters);
+  const pins = $derived.by(() => {
+    const instance = map;
+    if (!instance) return [];
+    const projected = clusters.map(location => ({
+      key: location.key, location, point: instance.project(location, zoom),
+    }));
+    return groupMapLocations(projected, item => item.point).map(group => {
+      const locations = group.map(item => item.location);
+      const centre = group.reduce((sum, item) => sum.add(item.point), L.point(0, 0)).divideBy(group.length);
+      const people = new Set<string>();
+      for (const location of locations) {
+        for (const entry of location.entries) people.add(entry.person.id);
+      }
+      return {
+        key: locations.map(location => location.key).join('|'),
+        position: instance.unproject(centre, zoom),
+        locations,
+        peopleCount: people.size,
+        hasCentral: locations.some(location => location.hasCentral),
+      };
+    });
+  });
+  type MapPinGroup = (typeof pins)[number];
+  const selectedGroup = $derived(groupKey ? pins.find(pin => pin.key === groupKey) : undefined);
+  const listedLocations = $derived(selectedGroup?.locations ?? clusters);
   const visiblePeopleCount = $derived.by(() => {
     const ids = new Set<string>();
     for (const entry of visibleEntries) ids.add(entry.person.id);
@@ -472,14 +489,47 @@
     const instance = L.map(mapHost, {
       center: [40.0, -3.5],
       zoom: 5,
+      minZoom: 1,
       zoomControl: true,
     });
 
-    background = mapBackground(instance, active => { basic = active; });
+    instance.on('zoomlevelschange', () => { maxZoom = instance.getMaxZoom(); });
+    instance.on('tooltipopen', ({ tooltip }) => {
+      if (tooltip.options.sticky) return; // Route labels follow the pointer.
+      function placeLabel() {
+        const element = tooltip.getElement();
+        const location = tooltip.getLatLng();
+        if (!element || !location) return;
+        const { x, y } = instance.latLngToContainerPoint(location);
+        const size = instance.getSize();
+        const half = element.offsetWidth / 2 + 8;
+        const shift = Math.round(Math.max(half, Math.min(x, size.x - half)) - x);
+        // Leave space for the marker, the arrow and the controls at the top.
+        const below = y < element.offsetHeight + 28 + 52 && y < size.y / 2 + 12;
+        tooltip.options.direction = below ? 'bottom' : 'top';
+        tooltip.options.offset = L.point(shift, below ? 22 : -22);
+        element.style.setProperty('--arrow-shift', `${-shift}px`);
+        tooltip.setLatLng(location);
+      }
+      placeLabel();
+      instance.on('moveend resize', placeLabel);
+      tooltip.on('contentupdate', placeLabel);
+      tooltip.once('remove', () => {
+        instance.off('moveend resize', placeLabel);
+        tooltip.off('contentupdate', placeLabel);
+      });
+    });
+    background = mapBackground(instance, status => { mapStatus = status; },
+      () => Array.from(markers.values(), record => record.marker.getLatLng()));
     instance.attributionControl.addAttribution('<a href="https://municipedia.com/datos-abiertos/">Municipedia</a>');
 
     routeLayer = L.layerGroup().addTo(instance);
     markerLayer = L.layerGroup().addTo(instance);
+    L.control.scale({ imperial: false, maxWidth: 80 }).addTo(instance);
+    instance.on('zoomend', () => {
+      if (zoom !== instance.getZoom()) groupKey = null;
+      zoom = instance.getZoom();
+    });
     map = instance;
 
     const resizeObserver = new ResizeObserver(() => {
@@ -503,6 +553,7 @@
   });
 
   function fitAll() {
+    groupKey = null;
     const targetClusters = allClusters.length ? allClusters : clusters;
     if (!map || !targetClusters.length) return;
     if (targetClusters.length === 1) {
@@ -531,8 +582,34 @@
   function focusCluster(cluster: LocationCluster) {
     void revealCluster(cluster.key);
     if (!map) return;
-    const targetZoom = Math.max(map.getZoom(), 9);
-    map.flyTo([cluster.lat, cluster.lng], Math.min(targetZoom, 12, map.getMaxZoom()), { duration: 0.45 });
+    const point = map.project(cluster);
+    let nearest = Infinity;
+    for (const other of clusters) {
+      if (other !== cluster) nearest = Math.min(nearest, point.distanceTo(map.project(other)));
+    }
+    const extra = Math.max(0, Math.ceil(Math.log2(MAP_CLUSTER_DISTANCE / nearest)));
+    const target = Math.min(Math.max(9, map.getZoom() + extra), map.getMaxZoom());
+    map.flyTo(cluster, target, { duration: 0.45 });
+  }
+
+  function openPin(pin: MapPinGroup) {
+    if (!map) return;
+    if (pin.locations.length === 1) {
+      groupKey = null;
+      void revealCluster(pin.locations[0].key);
+      return;
+    }
+    stopPlayback();
+    activeClusterKey = null;
+    if (map.getZoom() >= map.getMaxZoom()) {
+      // The offline map in particular may stop zooming at regional scale.
+      groupKey = pin.key;
+      dialog.querySelector('.cluster-list')?.scrollTo(0, 0);
+      return;
+    }
+    const bounds = L.latLngBounds(pin.locations.map(({ lat, lng }) => L.latLng(lat, lng)));
+    const target = map.getBoundsZoom(bounds, false, L.point(96, 96));
+    map.setView(bounds.getCenter(), Math.max(map.getZoom() + 1, target));
   }
 
   type MigrationRoute = {
@@ -599,8 +676,11 @@
 
   const routeColors = ['#a34342', '#14685c', '#987037', '#546986', '#74617a', '#9c5e40'];
 
-  function pinSize(count: number) {
-    return count >= 10 ? 34 : count > 1 ? 30 : 26;
+  // Leaflet treats strings as HTML. Names and places come from the GEDCOM.
+  function tooltipText(label: string) {
+    const text = document.createElement('span');
+    text.textContent = label;
+    return text;
   }
 
   function pulsePin(element: Element | null | undefined) {
@@ -612,60 +692,53 @@
 
   // Diff markers in place so animated timeline playback stays smooth with zero flicker.
   $effect(() => {
-    const currentClusters = clusters;
+    const currentPins = pins;
     const animated = timelineOpen;
     if (!map || !markerLayer) return;
 
+    let positionsChanged = markers.size !== currentPins.length;
     const nextKeys = new Set<string>();
-    for (const cluster of currentClusters) {
-      nextKeys.add(cluster.key);
-      const size = pinSize(cluster.peopleCount);
-      const tooltip = `${cluster.title} (${cluster.peopleCount} ${cluster.peopleCount === 1 ? 'persona' : 'personas'})`;
-      const existing = markers.get(cluster.key);
-
-      if (existing) {
-        if (existing.count !== cluster.peopleCount || existing.hasCentral !== cluster.hasCentral || existing.title !== cluster.title) {
-          const pin = existing.marker.getElement()?.querySelector<HTMLElement>('.linaje-pin');
-          if (pin) {
-            pin.textContent = String(cluster.peopleCount);
-            pin.style.width = `${size}px`;
-            pin.style.height = `${size}px`;
-            pin.classList.toggle('is-central', cluster.hasCentral);
-            if (animated && cluster.peopleCount > existing.count) pulsePin(pin);
-          }
-          existing.marker.setTooltipContent(tooltip);
-          existing.count = cluster.peopleCount;
-          existing.hasCentral = cluster.hasCentral;
-          existing.title = cluster.title;
-        }
-        continue;
+    for (const pin of currentPins) {
+      const { key, locations, peopleCount, hasCentral } = pin;
+      nextKeys.add(key);
+      const grouped = locations.length > 1;
+      const title = grouped ? `${locations.length} lugares` : locations[0].title;
+      const action = grouped ? (zoom >= maxZoom ? 'Ver lugares' : 'Ampliar') : 'Ver personas';
+      const details = `${peopleCount} ${peopleCount === 1 ? 'persona' : 'personas'} · ${action}`;
+      const label = `${title}\n${details}`;
+      let record = markers.get(key);
+      if (!record) {
+        const element = document.createElement('span');
+        element.className = 'linaje-pin';
+        element.classList.toggle('is-group', grouped);
+        element.classList.toggle('is-entering', animated);
+        const icon = L.divIcon({ className: 'linaje-pin-wrapper', html: element, iconSize: [44, 44] });
+        const marker = L.marker(pin.position, { icon })
+          .bindTooltip(tooltipText(label), { className: 'place-tooltip', direction: 'top', opacity: 1 })
+          .on('click', () => openPin(pin))
+          .addTo(markerLayer);
+        record = { marker, count: 0, label: '' };
+        markers.set(key, record);
+        positionsChanged = true;
       }
-
-      const classes = [
-        'linaje-pin',
-        cluster.hasCentral ? 'is-central' : '',
-        cluster.key === activeClusterKey ? 'is-selected' : '',
-        animated ? 'is-entering' : '',
-      ].filter(Boolean).join(' ');
-
-      const icon = L.divIcon({
-        className: 'linaje-pin-wrapper',
-        html: `<span class="${classes}" style="width:${size}px;height:${size}px">${cluster.peopleCount}</span>`,
-        iconSize: [size, size],
-        iconAnchor: [size / 2, size / 2],
-      });
-
-      const marker = L.marker([cluster.lat, cluster.lng], { icon })
-        .bindTooltip(tooltip, { direction: 'top', offset: [0, -size / 2] })
-        .on('click', () => { void revealCluster(cluster.key); });
-
-      marker.addTo(markerLayer);
-      markers.set(cluster.key, {
-        marker,
-        count: cluster.peopleCount,
-        hasCentral: cluster.hasCentral,
-        title: cluster.title,
-      });
+      const wrapper = record.marker.getElement();
+      const element = wrapper?.querySelector<HTMLElement>('.linaje-pin');
+      if (element) {
+        element.classList.toggle('is-central', hasCentral);
+        if (record.count !== peopleCount) {
+          const size = grouped ? 38 : peopleCount >= 10 ? 34 : peopleCount > 1 ? 30 : 26;
+          element.style.width = element.style.height = `${size}px`;
+          element.textContent = String(peopleCount);
+          element.classList.toggle('is-large-count', peopleCount >= 1000);
+          if (animated && record.count && peopleCount > record.count) pulsePin(element);
+          record.count = peopleCount;
+        }
+      }
+      if (record.label !== label) {
+        wrapper?.setAttribute('aria-label', `${title} · ${details}`);
+        record.marker.setTooltipContent(tooltipText(label));
+        record.label = label;
+      }
     }
 
     for (const [key, entry] of markers) {
@@ -674,6 +747,7 @@
       markers.delete(key);
     }
 
+    if (positionsChanged) background?.refreshLabels();
     if (allClusters.length && !hasFitted) {
       hasFitted = true;
       fitAll();
@@ -683,11 +757,12 @@
   // Update selection highlight in place without destroying Leaflet markers.
   $effect(() => {
     const currentActive = activeClusterKey;
-    void clusters;
-    for (const [key, entry] of markers) {
-      const pin = entry.marker.getElement()?.querySelector('.linaje-pin');
-      if (pin) pin.classList.toggle('is-selected', key === currentActive);
-      entry.marker.setZIndexOffset(key === currentActive ? 1000 : 0);
+    for (const pin of pins) {
+      const entry = markers.get(pin.key);
+      if (!entry) continue;
+      const selected = pin.key === groupKey || pin.locations.some(location => location.key === currentActive);
+      entry.marker.getElement()?.querySelector('.linaje-pin')?.classList.toggle('is-selected', selected);
+      entry.marker.setZIndexOffset(selected ? 1000 : 0);
     }
   });
 
@@ -718,7 +793,7 @@
         dashArray: route.generation > 3 ? '5 4' : undefined,
       })
         .bindTooltip(
-          `${displayName(route.from.person)} (${route.from.place}) → ${displayName(route.to.person)} (${route.to.place})`,
+          tooltipText(`${displayName(route.from.person)} (${route.from.place}) → ${displayName(route.to.person)} (${route.to.place})`),
           { sticky: true },
         )
         .addTo(routeLayer);
@@ -764,12 +839,17 @@
               type="button"
               class:active={filter === item.value}
               aria-pressed={filter === item.value}
-              onclick={() => { filter = item.value; hasFitted = false; activeClusterKey = null; }}
+              onclick={() => { filter = item.value; groupKey = null; hasFitted = false; activeClusterKey = null; }}
             >
               {item.label}
             </button>
           {/each}
         </div>
+        <select class="map-source" aria-label="Estilo del mapa" bind:value={mapSource}>
+          <option value="vintage">Vintage</option>
+          <option value="historical">Histórico</option>
+          <option value="archive">Archivo</option>
+        </select>
         {#if allMigrationRoutes.length > 0}
           <button
             type="button"
@@ -791,7 +871,7 @@
             title="Reproducir evolución histórica en el mapa"
             onclick={toggleTimeline}
           >
-            <Clock size={14} /> Línea temporal
+            <Clock size={14} /> <span class="timeline-label">Línea temporal</span><span class="short-label">Años</span>
           </button>
         {/if}
       </div>
@@ -806,7 +886,7 @@
   {/if}
 
   <div class="map-body">
-    <div class="map-stage" class:has-timeline={timelineOpen && timelineBounds.available}>
+    <div class="map-stage">
       <div class="map-canvas" bind:this={mapHost}></div>
       {#if allClusters.length > 0}
         <button
@@ -819,10 +899,18 @@
           <Maximize size={15} /> Ajustar vista
         </button>
       {/if}
-      {#if basic}
+      {#if mapStatus !== 'ready' || mapSource === 'historical'}
         <div class="map-fallback" role="status">
-          Mapa básico sin conexión al servidor
-          <button type="button" onclick={() => background?.retry()}>Reintentar</button>
+          {#if mapStatus === 'outside'}
+            <span>Amplía en España</span>
+          {:else if mapStatus !== 'ready'}
+            <button type="button" aria-label="Reintentar la conexión con el mapa elegido" onclick={() => background?.retry()}>
+              <RotateCcw size={13} />
+              {mapStatus === 'offline' ? 'Sin conexión' : mapStatus === 'missing' ? 'Falta hoja' : 'Mapa básico'}
+            </button>
+          {:else}
+            <span title="Año del mapa histórico">{mapYear > 0 ? mapYear : `${1 - mapYear} a. C.`}</span>
+          {/if}
         </div>
       {/if}
       {#if geocoding}
@@ -831,101 +919,102 @@
           <span>Ubicando lugares… {geocodingDone} / {geocodingTotal}</span>
         </div>
       {/if}
-      {#if timelineOpen && timelineBounds.available}
-        {@const activeYear = Math.round(timelineYear)}
-        <div class="map-timeline" role="region" aria-label="Línea temporal animada">
-          <div class="timeline-bar-top">
-            <div class="timeline-transport">
-              <button
-                type="button"
-                class="timeline-play-btn"
-                aria-label={timelinePlaying ? 'Pausar línea temporal' : 'Reproducir línea temporal'}
-                title={timelinePlaying ? 'Pausar' : 'Reproducir'}
-                onclick={() => { if (timelinePlaying) stopPlayback(); else startPlayback(); }}
-              >
-                {#if timelinePlaying}<Pause size={15} />{:else}<Play size={15} />{/if}
-              </button>
-              <button
-                type="button"
-                class="icon-button timeline-icon-btn"
-                aria-label="Reiniciar al año inicial"
-                title="Reiniciar al inicio"
-                onclick={resetTimeline}
-              >
-                <RotateCcw size={14} />
-              </button>
-              <div class="timeline-readout">
-                <strong>{activeYear}</strong>
-                {#if timelineMode === 'window'}
-                  <small>{activeYear - TIMELINE_WINDOW_HALF_YEARS} – {activeYear + TIMELINE_WINDOW_HALF_YEARS}</small>
-                {:else}
-                  <small>hasta {activeYear}</small>
-                {/if}
-              </div>
-            </div>
+    </div>
 
-            <div class="timeline-meta">
-              <span class="timeline-stat">
-                <b>{visiblePeopleCount}</b> {visiblePeopleCount === 1 ? 'persona' : 'personas'} ·
-                <b>{clusters.length}</b> {clusters.length === 1 ? 'lugar' : 'lugares'}
-              </span>
-              <div class="timeline-mode-group" role="group" aria-label="Modo de línea temporal">
-                <button
-                  type="button"
-                  class:active={timelineMode === 'cumulative'}
-                  aria-pressed={timelineMode === 'cumulative'}
-                  onclick={() => { timelineMode = 'cumulative'; }}
-                >
-                  Acumulado
-                </button>
-                <button
-                  type="button"
-                  class:active={timelineMode === 'window'}
-                  aria-pressed={timelineMode === 'window'}
-                  onclick={() => { timelineMode = 'window'; }}
-                >
-                  ±25 años
-                </button>
-              </div>
-              <button
-                type="button"
-                class="timeline-speed-btn"
-                title="Cambiar velocidad de reproducción"
-                aria-label={`Velocidad ${timelineSpeed}x`}
-                onclick={cycleSpeed}
-              >
-                {timelineSpeed}×
-              </button>
+    {#if timelineOpen && timelineBounds.available}
+      {@const activeYear = Math.round(timelineYear)}
+      <div class="map-timeline" role="region" aria-label="Línea temporal animada">
+        <div class="timeline-bar-top">
+          <div class="timeline-transport">
+            <button
+              type="button"
+              class="timeline-play-btn"
+              aria-label={timelinePlaying ? 'Pausar línea temporal' : 'Reproducir línea temporal'}
+              title={timelinePlaying ? 'Pausar' : 'Reproducir'}
+              onclick={() => { if (timelinePlaying) stopPlayback(); else startPlayback(); }}
+            >
+              {#if timelinePlaying}<Pause size={15} />{:else}<Play size={15} />{/if}
+            </button>
+            <button
+              type="button"
+              class="icon-button timeline-icon-btn"
+              aria-label="Reiniciar al año inicial"
+              title="Reiniciar al inicio"
+              onclick={resetTimeline}
+            >
+              <RotateCcw size={14} />
+            </button>
+            <div class="timeline-readout">
+              <strong>{activeYear}</strong>
+              {#if timelineMode === 'window'}
+                <small>{activeYear - TIMELINE_WINDOW_HALF_YEARS} – {activeYear + TIMELINE_WINDOW_HALF_YEARS}</small>
+              {:else}
+                <small>hasta {activeYear}</small>
+              {/if}
             </div>
           </div>
 
-          <div class="timeline-scrubber">
-            <span class="timeline-edge">{timelineBounds.minYear}</span>
-            <div class="timeline-track-wrap">
-              <div class="timeline-sparkline" aria-hidden="true">
-                {#each timelineBounds.histogram as bin (bin.start)}
-                  {@const lit = timelineMode === 'cumulative'
-                    ? bin.start <= activeYear
-                    : bin.end >= activeYear - TIMELINE_WINDOW_HALF_YEARS && bin.start <= activeYear + TIMELINE_WINDOW_HALF_YEARS}
-                  <span class="spark-bar" class:lit style:height={`${bin.heightPct}%`}></span>
-                {/each}
-              </div>
-              <input
-                type="range"
-                class="timeline-range"
-                aria-label="Año en la línea temporal"
-                min={timelineBounds.minYear}
-                max={timelineBounds.maxYear}
-                step={1}
-                value={activeYear}
-                oninput={(event) => scrubTimeline(Number(event.currentTarget.value))}
-              />
+          <div class="timeline-meta">
+            <span class="timeline-stat">
+              <b>{visiblePeopleCount}</b> {visiblePeopleCount === 1 ? 'persona' : 'personas'} ·
+              <b>{clusters.length}</b> {clusters.length === 1 ? 'lugar' : 'lugares'}
+            </span>
+            <div class="timeline-mode-group" role="group" aria-label="Modo de línea temporal">
+              <button
+                type="button"
+                class:active={timelineMode === 'cumulative'}
+                aria-pressed={timelineMode === 'cumulative'}
+                onclick={() => { timelineMode = 'cumulative'; }}
+              >
+                Acumulado
+              </button>
+              <button
+                type="button"
+                class:active={timelineMode === 'window'}
+                aria-pressed={timelineMode === 'window'}
+                onclick={() => { timelineMode = 'window'; }}
+              >
+                ±25 años
+              </button>
             </div>
-            <span class="timeline-edge">{timelineBounds.maxYear}</span>
+            <button
+              type="button"
+              class="timeline-speed-btn"
+              title="Cambiar velocidad de reproducción"
+              aria-label={`Velocidad ${timelineSpeed}x`}
+              onclick={cycleSpeed}
+            >
+              {timelineSpeed}×
+            </button>
           </div>
         </div>
-      {/if}
-    </div>
+
+        <div class="timeline-scrubber">
+          <span class="timeline-edge">{timelineBounds.minYear}</span>
+          <div class="timeline-track-wrap">
+            <div class="timeline-sparkline" aria-hidden="true">
+              {#each timelineBounds.histogram as bin (bin.start)}
+                {@const lit = timelineMode === 'cumulative'
+                  ? bin.start <= activeYear
+                  : bin.end >= activeYear - TIMELINE_WINDOW_HALF_YEARS && bin.start <= activeYear + TIMELINE_WINDOW_HALF_YEARS}
+                <span class="spark-bar" class:lit style:height={`${bin.heightPct}%`}></span>
+              {/each}
+            </div>
+            <input
+              type="range"
+              class="timeline-range"
+              aria-label="Año en la línea temporal"
+              min={timelineBounds.minYear}
+              max={timelineBounds.maxYear}
+              step={1}
+              value={activeYear}
+              oninput={(event) => scrubTimeline(Number(event.currentTarget.value))}
+            />
+          </div>
+          <span class="timeline-edge">{timelineBounds.maxYear}</span>
+        </div>
+      </div>
+    {/if}
 
     <aside class="map-sidebar" aria-label="Lugares y antepasados">
       {#if loading}
@@ -970,18 +1059,28 @@
         </div>
       {:else}
         <div class="sidebar-summary">
-          <span><strong>{clusters.length}</strong> {clusters.length === 1 ? 'lugar' : 'lugares'}</span>
-          <span class="legend-pills">
-            <span class="dot ancestor"></span> Antepasados
-            {#if clusters.some(cluster => cluster.hasCentral)}
-              <span class="dot central"></span> Central
-            {/if}
-          </span>
+          {#if selectedGroup}
+            <span><strong>{listedLocations.length}</strong> lugares agrupados</span>
+            <button type="button" class="show-all" onclick={() => { groupKey = null; }}>Ver todos</button>
+          {:else}
+            <span><strong>{clusters.length}</strong> {clusters.length === 1 ? 'lugar' : 'lugares'}</span>
+          {/if}
+          {#if !selectedGroup}
+            <span class="legend-pills">
+              <span class="dot ancestor"></span> Antepasados
+              {#if clusters.some(cluster => cluster.hasCentral)}
+                <span class="dot central"></span> Central
+              {/if}
+              {#if pins.length < clusters.length}
+                <span class="dot group"></span> Grupo
+              {/if}
+            </span>
+          {/if}
         </div>
 
         <div class="cluster-list">
-          {#each clusters as cluster (cluster.key)}
-            {@const expanded = activeClusterKey === cluster.key || clusters.length <= 3}
+          {#each listedLocations as cluster (cluster.key)}
+            {@const expanded = activeClusterKey === cluster.key || listedLocations.length <= 3}
             <section class="cluster-card" class:selected={activeClusterKey === cluster.key}>
               <button
                 type="button"
@@ -1159,9 +1258,13 @@
     min-height: 0;
     display: grid;
     grid-template-columns: minmax(0, 1fr) clamp(280px, 31%, 360px);
+    grid-template-areas: "map places" "timeline places";
+    grid-template-rows: minmax(0, 1fr) auto;
   }
 
   .map-stage {
+    grid-area: map;
+    container-type: inline-size;
     position: relative;
     min-width: 0;
     min-height: 0;
@@ -1171,32 +1274,105 @@
     position: absolute;
     inset: 0;
     z-index: 0;
-    background: #d3e7ed;
+    background: #c6d9db;
+    font-family: var(--font-sans);
+  }
+  .map-canvas :global(.leaflet-bottom.leaflet-right) {
+    max-width: 100%;
+  }
+  .map-canvas :global(.leaflet-control-attribution) {
+    white-space: normal;
+    text-align: right;
+  }
+  .map-canvas :global(.leaflet-control-zoom),
+  .map-fit-btn {
+    border: 1px solid #aa956e;
+    border-radius: 5px;
+    box-shadow: 0 2px 6px #37271526;
+  }
+  .map-canvas :global(.leaflet-control-zoom a),
+  .map-fit-btn {
+    background: #fffaf0;
+    color: #413c2c;
+  }
+  .map-canvas :global(.leaflet-control-zoom a:hover),
+  .map-fit-btn:hover {
+    background: #f2e7d2;
+  }
+  .map-canvas :global(.leaflet-control-scale-line) {
+    background: #fffaedd9;
+    color: #483c28;
+    border-color: #675538;
+    font: 650 12px/1 var(--font-display);
+  }
+  .map-canvas :global(.leaflet-tooltip) {
+    /* Leaflet's absolutely positioned tooltip pane has zero intrinsic width. */
+    width: max-content;
+    max-width: min(250px, 44cqw);
+    white-space: normal;
+    overflow-wrap: break-word;
+    background: #fffbf2;
+    border-color: #c2ad85;
+    color: #413c2c;
+    font-size: 12px;
+    font-weight: 700;
+  }
+  .map-canvas :global(.place-tooltip) {
+    max-width: min(250px, 100cqw - 16px);
+    white-space: pre-line;
+    text-align: center;
+  }
+  .map-canvas :global(.place-tooltip::before) {
+    left: clamp(8px, 50% + var(--arrow-shift, 0px), 100% - 8px);
+  }
+  .map-canvas :global(.place-tooltip::first-line) {
+    font-size: 13px;
+    font-weight: 800;
   }
   .map-canvas :global(.map-city) {
     text-align: center;
-    font: 600 12px/20px var(--font-sans);
-    text-shadow: 0 0 3px white, 0 0 3px white;
+    color: #4a3e2e;
+    white-space: nowrap;
+    font: 600 14px/20px var(--font-display);
+    text-shadow: 0 0 3px #fffbee, 0 0 3px #fffbee;
     pointer-events: none;
   }
-  .map-fallback {
-    position: absolute;
-    bottom: 24px;
-    left: 8px;
-    right: 8px;
-    margin: auto;
-    width: fit-content;
-    padding: 5px 10px;
-    background: #fffffff2;
-    border-radius: 8px;
+  .map-source {
+    min-height: 36px;
+    padding: 0 6px;
+    border-radius: 6px;
+    border: 1px solid #aa956e;
+    background: #fffaf0;
+    color: #57422b;
+    font-weight: 750;
     font-size: 12px;
   }
-  .map-fallback button {
-    color: var(--accent);
-    font-weight: 800;
-    text-decoration: underline;
+  .short-label { display: none; }
+  .map-fallback {
+    position: absolute;
+    top: 12px;
+    left: 54px;
   }
-  .map-fallback + .map-progress { bottom: 76px; }
+  .map-fallback span,
+  .map-fallback button {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    height: 32px;
+    padding: 0 8px;
+    background: #fffaf0;
+    border-radius: 5px;
+    border: 1px solid #aa956e;
+    color: #644d2a;
+    font-size: 11px;
+    font-weight: 750;
+  }
+  @container (max-width: 540px) {
+    .map-canvas :global(.leaflet-control-scale) { display: none; }
+  }
+  @container (max-width: 345px) {
+    .map-fit-btn { font-size: 0; gap: 0; }
+  }
   .map-fit-btn {
     position: absolute;
     z-index: 400;
@@ -1204,15 +1380,12 @@
     top: 12px;
     min-height: 32px;
     padding: 0 10px;
-    background: #ffffffee;
-    border-color: #d9e4df;
-    box-shadow: 0 2px 6px #3727151a;
   }
   .map-progress {
     position: absolute;
     z-index: 400;
     left: 12px;
-    bottom: 24px;
+    bottom: 48px;
     display: inline-flex;
     align-items: center;
     gap: 7px;
@@ -1227,6 +1400,7 @@
   }
 
   .map-sidebar {
+    grid-area: places;
     display: flex;
     flex-direction: column;
     min-height: 0;
@@ -1235,6 +1409,7 @@
   }
   .sidebar-summary {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
@@ -1264,6 +1439,18 @@
   }
   .dot.central {
     background: var(--wine);
+  }
+  .dot.group {
+    border: 1px solid #fffaf0;
+    outline: 2px solid #987037;
+    margin-left: 3px;
+    background: var(--accent);
+  }
+  .show-all {
+    padding: 5px 8px;
+    color: var(--accent-ink);
+    font-weight: 800;
+    text-decoration: underline;
   }
 
   .cluster-list {
@@ -1429,7 +1616,9 @@
     color: var(--muted);
   }
 
-  :global(.linaje-pin-wrapper) {
+  .map-canvas :global(.linaje-pin-wrapper) {
+    display: grid;
+    place-items: center;
     background: transparent;
     border: 0;
   }
@@ -1439,13 +1628,21 @@
     border-radius: 50%;
     background: #14685c;
     color: #fff8ea;
-    border: 2px solid #ffffff;
+    border: 2px solid #fffaed;
     box-shadow: 0 2px 8px rgba(34, 28, 18, 0.35);
     font-family: var(--font-sans);
     font-size: 12px;
     font-weight: 800;
     transition: transform 0.14s ease, box-shadow 0.14s ease;
   }
+  :global(.linaje-pin.is-group) {
+    outline: 2px solid #987037;
+    outline-offset: 1px;
+    border-width: 3px;
+    font-size: 13px;
+    box-shadow: 0 0 0 4px #fffaed, 0 3px 9px #39260d66;
+  }
+  :global(.linaje-pin.is-large-count) { font-size: 9px; }
   :global(.linaje-pin:hover) {
     transform: scale(1.12);
   }
@@ -1454,8 +1651,8 @@
     border-color: #f4dfac;
   }
   :global(.linaje-pin.is-selected) {
-    transform: scale(1.18);
-    box-shadow: 0 0 0 3px #987037, 0 4px 12px rgba(34, 28, 18, 0.45);
+    transform: scale(1.1);
+    box-shadow: 0 0 0 4px #fffaed, 0 0 0 6px #47351e, 0 4px 12px #221c1273;
   }
   :global(.linaje-pin.is-entering) {
     animation: linaje-pin-enter 0.34s cubic-bezier(0.22, 1, 0.36, 1);
@@ -1479,24 +1676,11 @@
     to { transform: rotate(360deg); }
   }
 
-  .map-stage.has-timeline .map-fallback { bottom: 132px; }
-  .map-stage.has-timeline .map-progress { bottom: 132px; }
-  .map-stage.has-timeline .map-fallback + .map-progress { bottom: 170px; }
-
   .map-timeline {
-    position: absolute;
-    z-index: 410;
-    left: 12px;
-    right: 12px;
-    bottom: 24px;
-    max-width: 660px;
-    margin: 0 auto;
+    grid-area: timeline;
     padding: 10px 13px 9px;
-    border-radius: 12px;
-    border: 1px solid #d1e0da;
-    background: #fffffff2;
-    backdrop-filter: blur(8px);
-    box-shadow: 0 8px 26px rgba(16, 61, 56, 0.16);
+    border-top: 1px solid var(--line);
+    background: var(--white);
     display: flex;
     flex-direction: column;
     gap: 8px;
@@ -1654,6 +1838,7 @@
       right: 8px;
       top: 8px;
     }
+    .map-title-row h2 { font-size: 19px; }
     .map-title-row {
       padding-right: 36px;
     }
@@ -1662,16 +1847,16 @@
       overflow-x: auto;
     }
     .map-filters button {
-      padding: 0 6px;
+      padding: 0 4px;
     }
+    .timeline-label { display: none; }
+    .short-label { display: inline; }
+    .map-source { min-height: 32px; padding: 0 4px; }
     .route-toggle {
       min-height: 32px;
       padding: 0 8px;
     }
     .map-timeline {
-      left: 8px;
-      right: 8px;
-      bottom: 20px;
       padding: 8px 10px 7px;
       gap: 6px;
     }
@@ -1687,7 +1872,8 @@
     .cluster-list { padding: 6px; }
     .map-body {
       grid-template-columns: minmax(0, 1fr);
-      grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+      grid-template-areas: "map" "timeline" "places";
+      grid-template-rows: minmax(0, 3fr) auto minmax(0, 2fr);
     }
     .map-sidebar {
       border-left: 0;
@@ -1695,11 +1881,17 @@
     }
   }
 
+  @media (max-width: 360px) {
+    .map-filters button { font-size: 11px; }
+    .map-badge { display: none; }
+  }
+
   @media (min-width: 560px) and (max-height: 500px) {
     .ancestor-map-dialog { height: calc(100dvh - 24px); }
     .map-body {
       grid-template-columns: minmax(0, 1fr) minmax(260px, 44%);
-      grid-template-rows: minmax(0, 1fr);
+      grid-template-areas: "map places" "timeline places";
+      grid-template-rows: minmax(0, 1fr) auto;
     }
     .map-sidebar {
       border-left: 1px solid var(--line);
