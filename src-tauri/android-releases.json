@@ -1,6 +1,6 @@
 {
-  "latestVersion": "0.1.14",
-  "latestVersionCode": 1014,
+  "latestVersion": "0.1.17",
+  "latestVersionCode": 1017,
   "releases": [
     {
       "version": "0.1.1",
@@ -197,6 +197,48 @@
       "zipBytes": 7266284,
       "certSha256": "d54e18092d883ead7ae60749503bf2f6b91bc5791179483050289671ecfadb43",
       "note": "Etiquetas del mapa legibles en móvil y círculos que se separan con menos zoom"
+    },
+    {
+      "version": "0.1.15",
+      "versionCode": 1015,
+      "builtAt": "2026-12-27T16:34:30.385Z",
+      "commit": "b75cca6",
+      "branch": "main",
+      "dirty": true,
+      "apkName": "Linaje-v0.1.15-arm64.apk",
+      "apkBytes": 14989656,
+      "zipName": "Linaje-v0.1.15-arm64.zip",
+      "zipBytes": 7296641,
+      "certSha256": "d54e18092d883ead7ae60749503bf2f6b91bc5791179483050289671ecfadb43",
+      "note": "Optimización integral, mapa, comparador de parentesco y encuadre facial de retratos"
+    },
+    {
+      "version": "0.1.16",
+      "versionCode": 1016,
+      "builtAt": "2026-12-27T17:05:56.149Z",
+      "commit": "b75cca6",
+      "branch": "main",
+      "dirty": true,
+      "apkName": "Linaje-v0.1.16-arm64.apk",
+      "apkBytes": 15006040,
+      "zipName": "Linaje-v0.1.16-arm64.zip",
+      "zipBytes": 7310397,
+      "certSha256": "d54e18092d883ead7ae60749503bf2f6b91bc5791179483050289671ecfadb43",
+      "note": "Línea temporal en ficha, enlaces directos con atrás/adelante e índice de apellidos y lugares"
+    },
+    {
+      "version": "0.1.17",
+      "versionCode": 1017,
+      "builtAt": "2026-12-27T17:14:51.979Z",
+      "commit": "b75cca6",
+      "branch": "main",
+      "dirty": true,
+      "apkName": "Linaje-v0.1.17-arm64.apk",
+      "apkBytes": 15006040,
+      "zipName": "Linaje-v0.1.17-arm64.zip",
+      "zipBytes": 7310272,
+      "certSha256": "d54e18092d883ead7ae60749503bf2f6b91bc5791179483050289671ecfadb43",
+      "note": "Correcciones en índice, historial atrás/adelante, línea temporal y barra móvil"
     }
   ]
 }
