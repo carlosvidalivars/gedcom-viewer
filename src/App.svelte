@@ -15,10 +15,12 @@
   import Crosshair from '@lucide/svelte/icons/crosshair';
   import EllipsisVertical from '@lucide/svelte/icons/ellipsis-vertical';
   import Expand from '@lucide/svelte/icons/expand';
+  import FileText from '@lucide/svelte/icons/file-text';
   import FolderOpen from '@lucide/svelte/icons/folder-open';
   import GitBranch from '@lucide/svelte/icons/git-branch';
   import GitFork from '@lucide/svelte/icons/git-fork';
   import ImagePlus from '@lucide/svelte/icons/image-plus';
+  import Keyboard from '@lucide/svelte/icons/keyboard';
   import MapPin from '@lucide/svelte/icons/map-pin';
   import Maximize from '@lucide/svelte/icons/maximize';
   import Minus from '@lucide/svelte/icons/minus';
@@ -43,7 +45,7 @@
   import type { Repo, RepositoryContext, Snapshot } from './lib/github';
   import { localMedia, portraitSource } from './lib/photo-source';
   import type { createRenderer } from './lib/renderer';
-  import type { AncestorLocations, Branches, Details, Direction, Kinship, Layout, Mode, SearchMatchField, SearchResult, SearchScope, Stats, TreeInsights, TreeNode } from './lib/types';
+  import type { AncestorLocations, Branches, Details, Direction, Kinship, Layout, Mode, PersonLabel, SearchMatchField, SearchResult, SearchScope, Stats, TreeInsights, TreeNode } from './lib/types';
 
   let engine: ReturnType<typeof connectEngine>;
   let renderer = $state.raw<Awaited<ReturnType<typeof createRenderer>>>();
@@ -90,6 +92,12 @@
   const findLocalMedia = $derived(localMedia(mediaFiles));
   let githubDialog = $state(false);
   let githubError = $state('');
+  let shortcutsOpen = $state(false);
+  let shortcutsDialog = $state<HTMLDialogElement>();
+  let shortcutsOpener: HTMLElement | null = null;
+  let statusToastVisible = $state(false);
+  let statusTimer: ReturnType<typeof setTimeout> | undefined;
+  let recentPeople = $state<PersonLabel[]>([]);
   let MapDialog = $state.raw<typeof import('./components/AncestorMapDialog.svelte').default>();
   let mapLoading = $state(false);
   let mapError = $state('');
@@ -171,6 +179,17 @@
     renderer?.photoSource(source);
   });
 
+  $effect(() => {
+    const value = status;
+    if (!value) {
+      statusToastVisible = false;
+      return;
+    }
+    statusToastVisible = true;
+    clearTimeout(statusTimer);
+    statusTimer = setTimeout(() => { statusToastVisible = false; }, 3500);
+  });
+
   onMount(() => {
     mounted = true;
     const media = window.matchMedia(compactViewport);
@@ -214,6 +233,7 @@
       media.removeEventListener('change', onMedia);
       clearTimeout(searchTimer);
       clearTimeout(blurTimer);
+      clearTimeout(statusTimer);
       engine.destroy();
       renderer?.destroy();
     };
@@ -263,7 +283,16 @@
     await load(await response.arrayBuffer(), 'Árbol de ejemplo');
   }
 
-  async function load(bytes: ArrayBuffer, title: string, remote?: RepositoryContext) {
+  type PreservedView = {
+    focus: string;
+    selection: string;
+    mode: Mode;
+    depth: number;
+    showSiblings: boolean;
+    hybrid: boolean;
+  };
+
+  async function load(bytes: ArrayBuffer, title: string, remote?: RepositoryContext, preserve?: PreservedView) {
     if (bytes.byteLength > 100 * 1024 * 1024) throw new Error('El límite de importación es de 100 MiB.');
     const candidate = stats ? connectEngine() : engine;
     let data: Stats;
@@ -272,6 +301,16 @@
     } catch (error) {
       if (candidate !== engine) candidate.destroy();
       throw error;
+    }
+    let keepFocus = false;
+    let keepSelection = false;
+    if (preserve) {
+      const exists = async (id: string) => {
+        if (!id) return false;
+        try { await candidate.request('details', { id }); return true; }
+        catch { return false; }
+      };
+      [keepFocus, keepSelection] = await Promise.all([exists(preserve.focus), exists(preserve.selection)]);
     }
     if (!mounted) { candidate.destroy(); return; }
     if (candidate !== engine) {
@@ -286,10 +325,16 @@
     localTree = false;
     mediaFiles = [];
     stats = data;
-    focus = data.root;
-    mode = initialMode;
-    showSiblings = false;
-    depth = allGenerations;
+    const nextFocus = keepFocus && preserve ? preserve.focus : data.root;
+    const nextSelection = keepSelection && preserve ? preserve.selection : data.root;
+    focus = nextFocus;
+    selection = nextSelection;
+    selectionKey = undefined;
+    mode = preserve?.mode ?? initialMode;
+    showSiblings = preserve?.showSiblings ?? false;
+    depth = preserve?.depth ?? allGenerations;
+    hybrid = preserve?.hybrid ?? false;
+    renderer?.setHybrid(hybrid);
     branches = {};
     details = undefined;
     path = undefined;
@@ -307,8 +352,10 @@
     treeInsights = undefined;
     history = [];
     historyIndex = -1;
+    recentPeople = [];
     renderer?.highlightPath([]);
-    await Promise.all([updateLayout('fit'), select(data.root, false, false, undefined, !compact)]);
+    await updateLayout('fit');
+    await select(nextSelection, false, false, undefined, !compact);
   }
 
   async function importFile(file?: File) {
@@ -367,8 +414,16 @@
     } else if (pan && selectedNode) renderer?.center(selectedNode.key);
     try {
       const next = await engine.request('details', { id });
-      if (ticket === selectionRequest && loaded === generation) details = next;
+      if (ticket === selectionRequest && loaded === generation) {
+        details = next;
+        rememberRecent(next);
+      }
     } catch (e) { if (ticket === selectionRequest && loaded === generation) error = describe(e); }
+  }
+
+  function rememberRecent(person: PersonLabel) {
+    if (!person?.id) return;
+    recentPeople = [person, ...recentPeople.filter(item => item.id !== person.id)].slice(0, 6);
   }
 
   function goBack() {
@@ -533,7 +588,7 @@
     return sep > 0 ? `${text.slice(0, sep + 3)}${cardDate(text.slice(sep + 3))}` : cardDate(text);
   }
 
-  function pick(person: SearchResult) {
+  function pick(person: { id: string } & PersonLabel) {
     if (compact) searchInput.blur();
     clearTimeout(blurTimer);
     searchRequest++;
@@ -542,11 +597,12 @@
     searchPending = false;
     results = [];
     searchTotal = 0;
+    rememberRecent(person);
     void select(person.id, true, true);
   }
 
   function searchKeys(event: KeyboardEvent) {
-    if (event.key === 'Escape') { searching = false; return; }
+    if (event.key === 'Escape') { event.stopPropagation(); searching = false; return; }
     if (!searching || !results.length) return;
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
@@ -568,6 +624,41 @@
         renderer?.highlightPath(result.map(step => step.id));
       }
     } catch (e) { error = describe(e); }
+  }
+
+  async function searchPeople(query: string) {
+    const response = await engine.request('search', { query, limit: 8 });
+    return response.results;
+  }
+
+  async function compareKinship(otherId: string, personId: string) {
+    if (!personId) return undefined;
+    const loaded = generation;
+    const result = await engine.request('kinship', { from: otherId, to: personId });
+    if (personId === selection && loaded === generation) {
+      path = result;
+      renderer?.highlightPath(result.map(step => step.id));
+    }
+    return result;
+  }
+
+  async function openShortcuts() {
+    if (shortcutsOpen) return;
+    shortcutsOpener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    mobilePopover = null;
+    shortcutsOpen = true;
+    await tick();
+    if (!shortcutsOpen || !shortcutsDialog) return;
+    if (!shortcutsDialog.open) shortcutsDialog.showModal();
+  }
+
+  function closeShortcuts() {
+    const dialog = shortcutsDialog;
+    shortcutsOpen = false;
+    if (dialog?.open) dialog.close();
+    const opener = shortcutsOpener;
+    shortcutsOpener = null;
+    if (opener?.isConnected) opener.focus({ preventScroll: true });
   }
 
   async function openInsights() {
@@ -696,7 +787,10 @@
     const snapshot = settings.offline && bytes ? { ...next, bytes } : undefined;
     if (activeCommit !== next.commit) {
       if (!bytes) throw new Error('No se encontró la copia del GEDCOM.');
-      await load(snapshot ? bytes.slice(0) : bytes, `${settings.owner}/${settings.name}`, remote);
+      const preserve = currentSource === key ? {
+        focus, selection, mode, depth, showSiblings, hybrid,
+      } : undefined;
+      await load(snapshot ? bytes.slice(0) : bytes, `${settings.owner}/${settings.name}`, remote, preserve);
     } else context = remote;
     repo = { ...settings };
     last = snapshot ? { key, snapshot } : undefined;
@@ -782,7 +876,7 @@
 
   // Leave native Back untouched on the main screen. While a surface is open,
   // dismiss the topmost one, just as Escape would on the desktop.
-  const interceptBack = $derived(Boolean(githubDialog || MapDialog || InsightsDialog || mobilePopover || searching ||
+  const interceptBack = $derived(Boolean(githubDialog || MapDialog || InsightsDialog || shortcutsOpen || mobilePopover || searching ||
     (compact && panel) || fullscreen));
   $effect(() => {
     if (!android || !isTauri() || !interceptBack) return;
@@ -841,7 +935,10 @@
     }
     if (event.metaKey || event.ctrlKey || event.altKey) return;
 
-    if (event.key === '/') {
+    if (event.key === '?') {
+      event.preventDefault();
+      void openShortcuts();
+    } else if (event.key === '/') {
       event.preventDefault();
       searchInput?.focus();
     } else if (event.key === '+' || event.key === '=') {
@@ -855,6 +952,8 @@
       renderer?.fit();
     } else if (event.key.toLowerCase() === 'c' && focus) {
       renderer?.center(focus);
+    } else if (event.key.toLowerCase() === 'h' && stats) {
+      toggleHybrid();
     } else if (event.key.toLowerCase() === 'm' && stats && focus && !busy) {
       void openMap();
     } else if (event.key.toLowerCase() === 'i' && stats && focus && !busy) {
@@ -905,8 +1004,22 @@
               </button>
             {/each}
           </div>
-          <div id="person-results" role="listbox" aria-label="Resultados de personas">
-            {#if !query.trim()}
+          {#if !query.trim()}
+            {#if searchScope === 'all' && recentPeople.length}
+              <div class="search-recent" aria-label="Personas recientes">
+                <span class="search-recent-label">Recientes</span>
+                <div class="search-recent-list">
+                  {#each recentPeople as person (person.id)}
+                    <button type="button" class="recent-chip" title={person.id}
+                      onmousedown={(event) => event.preventDefault()}
+                      onclick={() => pick(person)}>
+                      <strong>{displayName(person)}</strong>
+                      <small>{person.id}</small>
+                    </button>
+                  {/each}
+                </div>
+              </div>
+            {:else}
               <p class="search-hint">
                 {#if searchScope === 'date'}
                   Escribe un año (<code>1958</code>), mes (<code>mayo</code>) o rango (<code>1900-1920</code>).
@@ -924,47 +1037,48 @@
                   Combina campos libremente: <code>Valencia 1958</code>, <code>1900-1920</code>, <code>mote:</code>, <code>lugar:</code>, <code>nota:</code>…
                 {/if}
               </p>
-            {:else}
-              {#if !searchPending && results.length > 0}
-                <div class="search-count">
-                  {#if searchTotal > results.length}
-                    Mostrando {results.length} de {searchTotal.toLocaleString('es')} coincidencias
-                  {:else}
-                    {searchTotal} {searchTotal === 1 ? 'coincidencia' : 'coincidencias'}
-                  {/if}
-                </div>
-              {/if}
-              {#each results as person, i (person.id)}
-                {@const subtitle = [life(person.birth ?? '', person.death ?? ''), marriageLocality(person.birthPlace ?? ''), person.matchField !== 'occupation' ? person.occupation : ''].filter(Boolean).join(' · ')}
-                <button class="search-option" class:highlight={i === resultIndex} role="option" aria-selected={i === resultIndex} id={`person-option-${i}`} type="button"
-                  onmousedown={(event) => event.preventDefault()}
-                  onclick={() => pick(person)}>
-                  <span class="search-item-main">
-                    <strong>{displayName(person)}</strong>
-                    {#if subtitle}<span class="search-item-meta">{subtitle}</span>{/if}
-                    {#if person.matchField && person.matchText}
-                      <span class="search-match">
-                        <span class={`search-match-tag is-${person.matchField}`}>{matchFieldLabels[person.matchField]}</span>
-                        <span class="search-match-text">{formatMatchText(person.matchField, person.matchText)}</span>
-                      </span>
-                    {/if}
-                  </span>
-                  <small title={person.id}>{person.id}</small>
-                </button>
-              {:else}
-                <div class="search-empty">
-                  <p>{searchPending ? 'Buscando…' : 'Sin coincidencias'}</p>
-                  {#if !searchPending && searchScope === 'all'}
-                    <button type="button" class="search-fallback-btn"
-                      onmousedown={(event) => event.preventDefault()}
-                      onclick={() => setSearchScope('notes')}>
-                      Buscar «{query.trim()}» en notas
-                    </button>
-                  {/if}
-                </div>
-              {/each}
             {/if}
+          {:else if !searchPending && results.length > 0}
+            <div class="search-count">
+              {#if searchTotal > results.length}
+                Mostrando {results.length} de {searchTotal.toLocaleString('es')} coincidencias
+              {:else}
+                {searchTotal} {searchTotal === 1 ? 'coincidencia' : 'coincidencias'}
+              {/if}
+            </div>
+          {/if}
+          <div id="person-results" role="listbox" aria-label="Resultados de personas">
+            {#each results as person, i (person.id)}
+              {@const subtitle = [life(person.birth ?? '', person.death ?? ''), marriageLocality(person.birthPlace ?? ''), person.matchField !== 'occupation' ? person.occupation : ''].filter(Boolean).join(' · ')}
+              <button class="search-option" class:highlight={i === resultIndex} role="option" aria-selected={i === resultIndex} id={`person-option-${i}`} type="button"
+                onmousedown={(event) => event.preventDefault()}
+                onclick={() => pick(person)}>
+                <span class="search-item-main">
+                  <strong>{displayName(person)}</strong>
+                  {#if subtitle}<span class="search-item-meta">{subtitle}</span>{/if}
+                  {#if person.matchField && person.matchText}
+                    <span class="search-match">
+                      <span class={`search-match-tag is-${person.matchField}`}>{matchFieldLabels[person.matchField]}</span>
+                      <span class="search-match-text">{formatMatchText(person.matchField, person.matchText)}</span>
+                    </span>
+                  {/if}
+                </span>
+                <small title={person.id}>{person.id}</small>
+              </button>
+            {/each}
           </div>
+          {#if query.trim() && results.length === 0}
+            <div class="search-empty">
+              <p>{searchPending ? 'Buscando…' : 'Sin coincidencias'}</p>
+              {#if !searchPending && searchScope === 'all'}
+                <button type="button" class="search-fallback-btn"
+                  onmousedown={(event) => event.preventDefault()}
+                  onclick={() => setSearchScope('notes')}>
+                  Buscar «{query.trim()}» en notas
+                </button>
+              {/if}
+            </div>
+          {/if}
         </div>
       {/if}
     </div>
@@ -1019,7 +1133,7 @@
           </button>
           {#if mode === 'relatives'}
             <button class="depth siblings-toggle" type="button" aria-label="Mostrar hermanos" aria-pressed={showSiblings} disabled={!stats || busy}
-              onclick={() => { showSiblings = !showSiblings; void updateLayout(); }}><Users size={15} /> Hermanos</button>
+              onclick={() => { showSiblings = !showSiblings; void updateLayout(); }}><Users size={15} /> <span>Hermanos</span></button>
           {/if}
         </div>
         <div class="popover-row">
@@ -1067,6 +1181,8 @@
           <button class="secondary-button popover-export-btn" type="button" disabled={busy}
             onclick={() => void exportTreePng()}><Camera size={15} /> Exportar vista como PNG</button>
         {/if}
+        <button class="secondary-button popover-export-btn" type="button"
+          onclick={() => { mobilePopover = null; void openShortcuts(); }}><Keyboard size={15} /> Atajos de teclado</button>
         {#if status}
           <p class="popover-status">{status}</p>
         {/if}
@@ -1137,6 +1253,20 @@
             </div>
           </div>
         {/if}
+        {#if compact && stats && !fullscreen && !showMobilePeek}
+          <div class="mobile-quick-actions" role="group" aria-label="Acciones rápidas del árbol">
+            <button type="button" class="mobile-quick-btn" disabled={!details && !selection}
+              aria-label="Abrir ficha de la persona seleccionada" title="Abrir ficha"
+              onclick={() => { panel = true; panelExpanded = false; }}>
+              <FileText size={15} /><span>Ficha</span>
+            </button>
+            <button type="button" class="mobile-quick-btn" disabled={!renderer || !layout}
+              aria-label="Recentrar y ajustar el árbol" title="Recentrar árbol"
+              onclick={() => renderer?.fit()}>
+              <Maximize size={15} /><span>Recentrar</span>
+            </button>
+          </div>
+        {/if}
         {#if fullscreen}
           <button class="icon-button secondary-button fullscreen-exit" type="button" aria-label="Salir de pantalla completa"
             title="Salir de pantalla completa" bind:this={exitFullscreenButton} onclick={toggleFullscreen}><Shrink size={20} /></button>
@@ -1174,7 +1304,7 @@
             </button>
             {#if mode === 'relatives'}
               <button class="depth siblings-toggle" type="button" aria-label="Mostrar hermanos" aria-pressed={showSiblings} disabled={!stats || busy}
-                onclick={() => { showSiblings = !showSiblings; void updateLayout(); }}><Users size={15} /> Hermanos</button>
+                onclick={() => { showSiblings = !showSiblings; void updateLayout(); }}><Users size={15} /> <span>Hermanos</span></button>
             {/if}
             <label class="depth"><span class="depth-prefix">Niveles</span><select aria-label="Niveles de expansión" bind:value={depth} disabled={!stats || busy} onchange={() => updateLayout()}>
               <option value={allGenerations}>Todos</option>
@@ -1239,21 +1369,25 @@
 
       {#if showFullPanel}
         {#if compact}<div class="sheet-backdrop" role="presentation" onclick={collapseFullPanel}></div>{/if}
-        {#key (details?.id ?? '') + ':' + (context?.commit ?? '') + ':' + Boolean(context?.token)}
-          <PersonPanel {details} root={focus} node={selectedNode} flags={(Object.keys(branches[selectedNode?.key ?? ''] ?? {}) as Direction[])} {context} {path} {findLocalMedia}
-            {canBack} {canForward} {goBack} {goForward}
-            select={(id) => void select(id, true, true, undefined, true, true, true)} focus={refocus} branch={(direction) => { if (selectedNode) toggleBranch(selectedNode.key, direction); }} {calculate} close={collapseFullPanel} />
-        {/key}
+        <PersonPanel {details} root={focus} node={selectedNode} flags={(Object.keys(branches[selectedNode?.key ?? ''] ?? {}) as Direction[])} {context} {path} {findLocalMedia}
+          {canBack} {canForward} {goBack} {goForward} {searchPeople} compare={compareKinship}
+          select={(id) => void select(id, true, true, undefined, true, true, true)} focus={refocus} branch={(direction) => { if (selectedNode) toggleBranch(selectedNode.key, direction); }} {calculate} close={collapseFullPanel} />
       {/if}
     </div>
-
-    <footer>
-      <div aria-live="polite">{busy ? 'Procesando…' : status || 'Un clic selecciona y otro centra. Arrastra o usa la rueda para moverte. Mayús + rueda desplaza en horizontal y Ctrl + rueda cambia el zoom.'}</div>
-      {#if stats?.warningCount}<button type="button" class="warning-button" onclick={() => { diagnostics = !diagnostics; }}><CircleHelp size={15} /> {stats.warningCount} {stats.warningCount === 1 ? 'advertencia' : 'advertencias'}</button>{/if}
-    </footer>
-    {#if diagnostics && stats}<div class="diagnostics"><h2>Advertencias del GEDCOM</h2><ul>{#each stats.warnings as warning}<li>{warning}</li>{/each}</ul>{#if stats.warningCount > stats.warnings.length}<p>Se muestran las primeras {stats.warnings.length}.</p>{/if}</div>{/if}
-    {#if error}<div class="error-banner" role="alert"><span>{error}</span><button type="button" class="icon-button" aria-label="Cerrar aviso" onclick={() => { error = ''; }}><X size={17} /></button></div>{/if}
   </main>
+
+  <footer>
+    <div class="footer-status">{busy ? 'Procesando…' : status || 'Un clic selecciona y otro centra. Arrastra o usa la rueda para moverte. Mayús + rueda desplaza en horizontal y Ctrl + rueda cambia el zoom.'}</div>
+    <div class="footer-actions">
+      <button type="button" class="shortcut-trigger" onclick={() => void openShortcuts()} title="Atajos de teclado (?)" aria-label="Ver atajos de teclado">
+        <Keyboard size={14} /><span>Atajos</span><kbd>?</kbd>
+      </button>
+      {#if stats?.warningCount}<button type="button" class="warning-button" onclick={() => { diagnostics = !diagnostics; }}><CircleHelp size={15} /> {stats.warningCount} {stats.warningCount === 1 ? 'advertencia' : 'advertencias'}</button>{/if}
+    </div>
+  </footer>
+  <div class="status-toast" class:is-visible={statusToastVisible} role="status" aria-live="polite" aria-atomic="true">{status}</div>
+  {#if diagnostics && stats}<div class="diagnostics"><h2>Advertencias del GEDCOM</h2><ul>{#each stats.warnings as warning}<li>{warning}</li>{/each}</ul>{#if stats.warningCount > stats.warnings.length}<p>Se muestran las primeras {stats.warnings.length}.</p>{/if}</div>{/if}
+  {#if error}<div class="error-banner" role="alert"><span>{error}</span><button type="button" class="icon-button" aria-label="Cerrar aviso" onclick={() => { error = ''; }}><X size={17} /></button></div>{/if}
 
   {#if dragging}<div class="drop-overlay"><FolderOpen size={38} /><strong>Suelta tu archivo GEDCOM</strong></div>{/if}
   {#if githubDialog}<RepositoryDialog initial={repo} {knownToken} {tokenStoreLabel} {savedAccount} forget={forgetSavedToken}
@@ -1262,4 +1396,49 @@
     select={(id) => void select(id, true, true)} dismiss={() => { MapDialog = undefined; }} />{/if}
   {#if InsightsDialog}<InsightsDialog data={treeInsights} loading={insightsLoading} error={insightsError}
     select={(id) => void select(id, true, true)} dismiss={() => { InsightsDialog = undefined; }} />{/if}
+  {#if shortcutsOpen}
+    <dialog class="shortcuts-dialog" bind:this={shortcutsDialog} aria-labelledby="shortcuts-title"
+      onclose={() => { if (shortcutsOpen) closeShortcuts(); }}>
+      <header class="dialog-head">
+        <div class="shortcut-heading">
+          <span class="dialog-mark"><Keyboard size={23} /></span>
+          <div>
+            <h2 id="shortcuts-title">Atajos de teclado</h2>
+            <p class="quiet">Navega por el árbol sin soltar el teclado.</p>
+          </div>
+        </div>
+        <button class="icon-button" type="button" aria-label="Cerrar atajos de teclado" onclick={closeShortcuts}><X size={20} /></button>
+      </header>
+      <div class="shortcut-groups">
+        <section class="shortcut-group">
+          <h3>Búsqueda y navegación</h3>
+          <dl class="shortcut-list">
+            <div class="shortcut-row"><dt>Buscar persona</dt><dd><kbd>/</kbd> o <kbd>⌘K</kbd> / <kbd>Ctrl</kbd> + <kbd>K</kbd></dd></div>
+            <div class="shortcut-row"><dt>Persona anterior / siguiente</dt><dd><kbd>Alt</kbd> + <kbd>←</kbd> / <kbd>→</kbd></dd></div>
+            <div class="shortcut-row"><dt>Navegar resultados y sugerencias</dt><dd><kbd>↑</kbd> <kbd>↓</kbd></dd></div>
+            <div class="shortcut-row"><dt>Cambiar de pestaña o página PDF</dt><dd><kbd>←</kbd> <kbd>→</kbd></dd></div>
+          </dl>
+        </section>
+        <section class="shortcut-group">
+          <h3>Vista del árbol</h3>
+          <dl class="shortcut-list">
+            <div class="shortcut-row"><dt>Acercar / alejar</dt><dd><kbd>+</kbd> / <kbd>-</kbd></dd></div>
+            <div class="shortcut-row"><dt>Ajustar a la vista</dt><dd><kbd>0</kbd></dd></div>
+            <div class="shortcut-row"><dt>Volver al centro</dt><dd><kbd>C</kbd></dd></div>
+            <div class="shortcut-row"><dt>Alternar vista híbrida</dt><dd><kbd>H</kbd></dd></div>
+            <div class="shortcut-row"><dt>Mapa de antepasados</dt><dd><kbd>M</kbd></dd></div>
+            <div class="shortcut-row"><dt>Análisis del árbol</dt><dd><kbd>I</kbd></dd></div>
+          </dl>
+        </section>
+        <section class="shortcut-group">
+          <h3>Diálogos y búsqueda</h3>
+          <dl class="shortcut-list">
+            <div class="shortcut-row"><dt>Cerrar diálogo, menú o ficha</dt><dd><kbd>Esc</kbd></dd></div>
+            <div class="shortcut-row"><dt>Mostrar esta ayuda</dt><dd><kbd>?</kbd></dd></div>
+          </dl>
+        </section>
+      </div>
+      <p class="quiet shortcut-note">En documentos PDF también puedes usar <kbd>Ctrl</kbd>/<kbd>⌘</kbd> + rueda para ampliar y arrastrar para moverte.</p>
+    </dialog>
+  {/if}
 </div>

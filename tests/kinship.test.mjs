@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { describeKinship } from '../src/lib/kinship.ts';
-import { lifespanAge } from '../src/lib/format.ts';
+import { cardDate, life, lifespanAge } from '../src/lib/format.ts';
 
 function step(id, name, relation, sex) {
   return { id, name, relation, ...(sex ? { sex } : {}) };
@@ -58,6 +58,23 @@ test('describeKinship resuelve parentescos colaterales y por afinidad en españo
   ]), 'Yerno');
   assert.equal(describeKinship([
     step('@I1@', 'Elena', 'Inicio', 'F'),
+    step('@I7@', 'Clara', 'Hijo/a', 'F'),
+    step('@I12@', 'Marta', 'Pareja', 'F'),
+  ]), 'Nuera');
+  assert.equal(describeKinship([
+    step('@I1@', 'Elena', 'Inicio', 'F'),
+    step('@I2@', 'Gabriel', 'Pareja', 'M'),
+  ]), 'Esposo');
+  assert.equal(describeKinship([
+    step('@I1@', 'Elena', 'Inicio', 'F'),
+    step('@I2@', 'María', 'Pareja', 'F'),
+  ]), 'Esposa');
+  assert.equal(describeKinship([
+    step('@I1@', 'Elena', 'Inicio', 'F'),
+    step('@I2@', 'Alex', 'Pareja'),
+  ]), 'Cónyuge');
+  assert.equal(describeKinship([
+    step('@I1@', 'Elena', 'Inicio', 'F'),
     step('@I2@', 'Gabriel', 'Pareja', 'M'),
     step('@I31@', 'Ana', 'Hermano/a', 'F'),
     step('@I32@', 'Luis', 'Pareja', 'M'),
@@ -77,4 +94,18 @@ test('lifespanAge calcula años exactos y aproximados sin resultados imposibles'
   assert.equal(lifespanAge('ABT 1933', '2018'), '≈ 85 años');
   assert.equal(lifespanAge('2000', '1990'), '');
   assert.equal(lifespanAge('', '2020'), '');
+});
+
+test('cardDate y life formatean escapes de calendario y rangos GEDCOM en español', () => {
+  assert.equal(cardDate('@#DGREGORIAN@ 12 MAY 1958'), '12 may 1958');
+  assert.equal(cardDate('BET 1900 AND 1910'), 'entre 1900 y 1910');
+  assert.equal(cardDate('FROM 1900 TO 1910'), 'desde 1900 hasta 1910');
+  assert.equal(cardDate('FROM 1900'), 'desde 1900');
+  assert.equal(cardDate('TO 1910'), 'hasta 1910');
+  assert.equal(life('@#DGREGORIAN@ 12 MAY 1958', '@#DJULIAN@ 3 FEB 2020'), '1958 – 2020');
+  assert.equal(life('BET 1900 AND 1910', ''), '1900–1910');
+  assert.equal(life('FROM 1900 TO 1910', ''), '1900–1910');
+  assert.equal(life('FROM 1900', ''), 'desde 1900');
+  assert.equal(life('TO 1910', ''), 'hasta 1910');
+  assert.equal(life('ABT 1933', '2018'), '≈ 1933 – 2018');
 });

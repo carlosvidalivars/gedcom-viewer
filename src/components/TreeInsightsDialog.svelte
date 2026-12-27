@@ -30,6 +30,7 @@
   } = $props();
 
   const headingId = $props.id();
+  const tabOrder: Tab[] = ['overview', 'coverage', 'timeline', 'audit'];
   let dialog: HTMLDialogElement;
   let tab = $state<Tab>('overview');
   let expandedGroup = $state<string | null>(null);
@@ -41,6 +42,20 @@
     element.showModal();
     return () => { if (element.open) element.close(); };
   });
+
+  function tabKeys(event: KeyboardEvent, current: Tab) {
+    const index = tabOrder.indexOf(current);
+    let nextIndex = -1;
+    if (event.key === 'ArrowRight') nextIndex = (index + 1) % tabOrder.length;
+    else if (event.key === 'ArrowLeft') nextIndex = (index - 1 + tabOrder.length) % tabOrder.length;
+    else if (event.key === 'Home') nextIndex = 0;
+    else if (event.key === 'End') nextIndex = tabOrder.length - 1;
+    if (nextIndex < 0) return;
+    event.preventDefault();
+    tab = tabOrder[nextIndex];
+    const list = (event.currentTarget as HTMLElement).parentElement;
+    list?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[nextIndex]?.focus();
+  }
 
   function choose(id: string) {
     dialog.close();
@@ -121,21 +136,25 @@
       </div>
 
       <div class="insights-tabs" role="tablist" aria-label="Secciones del análisis">
-        <button type="button" role="tab" aria-selected={tab === 'overview'} class:active={tab === 'overview'}
-          onclick={() => { tab = 'overview'; }}>
+        <button type="button" role="tab" id="insights-tab-overview" aria-controls="insights-panel"
+          aria-selected={tab === 'overview'} tabindex={tab === 'overview' ? 0 : -1} class:active={tab === 'overview'}
+          onclick={() => { tab = 'overview'; }} onkeydown={(event) => tabKeys(event, 'overview')}>
           <BarChart3 size={14} /> Resumen
         </button>
-        <button type="button" role="tab" aria-selected={tab === 'coverage'} class:active={tab === 'coverage'}
-          onclick={() => { tab = 'coverage'; }}>
+        <button type="button" role="tab" id="insights-tab-coverage" aria-controls="insights-panel"
+          aria-selected={tab === 'coverage'} tabindex={tab === 'coverage' ? 0 : -1} class:active={tab === 'coverage'}
+          onclick={() => { tab = 'coverage'; }} onkeydown={(event) => tabKeys(event, 'coverage')}>
           <Compass size={14} /> Cobertura
           {#if data?.brickWalls.length}<span class="tab-pill">{data.brickWalls.length}</span>{/if}
         </button>
-        <button type="button" role="tab" aria-selected={tab === 'timeline'} class:active={tab === 'timeline'}
-          onclick={() => { tab = 'timeline'; }}>
+        <button type="button" role="tab" id="insights-tab-timeline" aria-controls="insights-panel"
+          aria-selected={tab === 'timeline'} tabindex={tab === 'timeline' ? 0 : -1} class:active={tab === 'timeline'}
+          onclick={() => { tab = 'timeline'; }} onkeydown={(event) => tabKeys(event, 'timeline')}>
           <Clock size={14} /> Cronología
         </button>
-        <button type="button" role="tab" aria-selected={tab === 'audit'} class:active={tab === 'audit'}
-          onclick={() => { tab = 'audit'; }}>
+        <button type="button" role="tab" id="insights-tab-audit" aria-controls="insights-panel"
+          aria-selected={tab === 'audit'} tabindex={tab === 'audit' ? 0 : -1} class:active={tab === 'audit'}
+          onclick={() => { tab = 'audit'; }} onkeydown={(event) => tabKeys(event, 'audit')}>
           <ShieldCheck size={14} /> Auditoría
           {#if issueCounts.total > 0}
             <span class="tab-pill" class:is-error={issueCounts.errors > 0} class:is-warn={issueCounts.errors === 0 && issueCounts.warnings > 0}>
@@ -154,7 +173,7 @@
     <p class="inline-error insights-error" role="alert">{error}</p>
   {/if}
 
-  <div class="insights-body">
+  <div class="insights-body" id="insights-panel" role="tabpanel" aria-labelledby={`insights-tab-${tab}`} tabindex="0">
     {#if loading || !data}
       <div class="insights-empty">
         <LoaderCircle size={24} class="spin" />
@@ -390,7 +409,7 @@
             ['MARR', 'Matrimonios'],
             ['DEAT', 'Fallecimientos'],
           ] as [value, label] (value)}
-            <button type="button" class:active={timelineKind === value}
+            <button type="button" class:active={timelineKind === value} aria-pressed={timelineKind === value}
               onclick={() => { timelineKind = value as TimelineFilter; }}>
               {label}
             </button>
@@ -888,5 +907,8 @@
     .insights-body { padding: 12px; }
     .kpi-grid { grid-template-columns: 1fr 1fr; }
     .timeline-count { margin-inline-start: 0; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .coverage-fill, .century-fill, .ranked-bar span { transition: none; animation: none; }
   }
 </style>

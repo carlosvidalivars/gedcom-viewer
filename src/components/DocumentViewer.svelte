@@ -5,12 +5,14 @@
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import Minus from '@lucide/svelte/icons/minus';
   import Plus from '@lucide/svelte/icons/plus';
+  import RotateCw from '@lucide/svelte/icons/rotate-cw';
 
   let { src, alt, onerror }: { src: string | Blob; alt: string; onerror: () => void } = $props();
 
   const maxZoom = 8;
   const zoomStep = 1.25;
   let zoom = $state(1);
+  let rotation = $state(0);
   let viewport: HTMLDivElement;
   let image = $state<HTMLImageElement | HTMLCanvasElement>();
   let pdf = $state.raw<Awaited<PdfTask['promise']>>();
@@ -21,7 +23,15 @@
   let wheelFrame = 0;
   let wheelDelta = 0;
   let drag = $state<{ pointer: number; x: number; y: number; left: number; top: number }>();
-  const imageWidth = $derived(Math.min(width, height * aspect) * zoom);
+  const rotated = $derived(rotation % 180 !== 0);
+  const imageWidth = $derived.by(() => {
+    if (!width || !height || !aspect) return 0;
+    const fit = rotated ? Math.min(height, width * aspect) : Math.min(width, height * aspect);
+    return fit * zoom;
+  });
+  const imageHeight = $derived(aspect ? imageWidth / aspect : 0);
+  const stageWidth = $derived(rotated ? imageHeight : imageWidth);
+  const stageHeight = $derived(rotated ? imageWidth : imageHeight);
 
   onMount(() => {
     const element = viewport;
@@ -90,6 +100,9 @@
   }
 
   function wheelZoom(event: WheelEvent) {
+    // Plain wheel/trackpad scrolling pans the document; Ctrl/Cmd + wheel (or
+    // trackpad pinch) zooms around the pointer.
+    if (!event.ctrlKey && !event.metaKey) return;
     if (!event.deltaY) return;
     event.preventDefault();
     const delta = event.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? event.deltaY / 100 : event.deltaY;
@@ -101,6 +114,18 @@
       wheelFrame = 0;
       wheelDelta = 0;
     });
+  }
+
+  function viewportKeys(event: KeyboardEvent) {
+    if (!pdf || pdf.numPages <= 1) return;
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.key === 'ArrowLeft' && page > 1) {
+      event.preventDefault();
+      page--;
+    } else if (event.key === 'ArrowRight' && page < pdf.numPages) {
+      event.preventDefault();
+      page++;
+    }
   }
 
   function startDrag(event: PointerEvent) {
@@ -135,18 +160,34 @@
     disabled={zoom === 1 || !imageWidth} onclick={() => changeZoom(1)}>{Math.round(zoom * 100)} %</button>
   <button class="icon-button" type="button" aria-label="Acercar imagen" title="Acercar imagen"
     disabled={zoom === maxZoom || !imageWidth} onclick={() => changeZoom(zoom * zoomStep)}><Plus size={16} /></button>
+  <button class="icon-button" type="button" aria-label="Rotar 90°" title="Rotar 90°"
+    disabled={!imageWidth} onclick={() => { rotation = (rotation + 90) % 360; }}><RotateCw size={16} /></button>
 </div>
-<div class="image-viewport" class:zoomed={zoom > 1} class:dragging={drag} role="region" aria-label="Imagen del documento"
+<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+<div class="image-viewport" class:zoomed={zoom > 1} class:dragging={drag} role="region" tabindex="0"
+  aria-label="Imagen del documento. Usa las flechas para cambiar de página y Ctrl o Cmd más rueda para ampliar."
   bind:this={viewport} bind:clientWidth={width} bind:clientHeight={height}
+  onkeydown={viewportKeys}
   onpointerdown={startDrag} onpointermove={moveDrag} onlostpointercapture={() => { drag = undefined; }}>
   <div class="image-area">
     {#if !aspect}<span class="quiet" role="status">Preparando vista previa…</span>{/if}
-    {#if typeof src === 'string'}
-      <img bind:this={image} {src} {alt} {onerror} referrerpolicy="no-referrer" draggable="false" decoding="async"
-        style:width={imageWidth + 'px'} onload={() => { if (image instanceof HTMLImageElement) aspect = image.naturalWidth / image.naturalHeight; }} />
-    {:else}
-      <canvas bind:this={image} aria-label={alt} style:width={imageWidth + 'px'}></canvas>
-    {/if}
+    <div class="image-stage"
+      style:width={stageWidth ? stageWidth + 'px' : undefined}
+      style:height={stageHeight ? stageHeight + 'px' : undefined}>
+      {#if typeof src === 'string'}
+        <img bind:this={image} {src} {alt} {onerror} referrerpolicy="no-referrer" draggable="false" decoding="async"
+          style:width={imageWidth + 'px'}
+          style:height={imageHeight ? imageHeight + 'px' : undefined}
+          style:transform={`rotate(${rotation}deg)`}
+          onload={() => { if (image instanceof HTMLImageElement) aspect = image.naturalWidth / image.naturalHeight; }} />
+      {:else}
+        <canvas bind:this={image} aria-label={alt}
+          style:width={imageWidth + 'px'}
+          style:height={imageHeight ? imageHeight + 'px' : undefined}
+          style:transform={`rotate(${rotation}deg)`}></canvas>
+      {/if}
+    </div>
   </div>
 </div>
 
@@ -161,8 +202,9 @@
     border: 1px solid var(--line); border-radius: 8px; background: #f1f0e9;
   }
   .image-area { position: relative; display: grid; place-items: center; width: max-content; min-width: 100%; min-height: 100%; }
+  .image-stage { position: relative; display: grid; place-items: center; flex: none; }
   .quiet { position: absolute; }
-  img, canvas { display: block; max-width: none; user-select: none; }
+  img, canvas { display: block; max-width: none; user-select: none; transform-origin: center center; }
   .zoomed :is(img, canvas) { cursor: grab; }
   .dragging, .dragging :is(img, canvas) { cursor: grabbing; }
 </style>
