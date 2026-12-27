@@ -4,8 +4,16 @@ use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 const EVENTS: &[&str] = &[
     "BIRT", "DEAT", "BAPM", "CHR", "BURI", "CREM", "OCCU", "RESI", "MARR", "DIV", "ADOP", "EMIG",
-    "IMMI", "CENS", "EVEN", "EDUC", "RETI", "NATU", "PROB", "WILL", "ENGA",
+    "IMMI", "CENS", "EVEN", "FACT", "EDUC", "RETI", "NATU", "PROB", "WILL", "ENGA",
 ];
+
+pub(crate) const RICH_PLACES: &str = "\u{1e}PLACES\u{1e}";
+pub(crate) const RICH_VALUES: &str = "\u{1e}VALUES\u{1e}";
+pub(crate) const RICH_OCCUPATIONS: &str = "\u{1e}OCCUPATIONS\u{1e}";
+pub(crate) const RICH_DATES: &str = "\u{1e}DATES\u{1e}";
+pub(crate) const RICH_SOURCES: &str = "\u{1e}SOURCES\u{1e}";
+pub(crate) const RICH_NICKNAMES: &str = "\u{1e}NICKNAMES\u{1e}";
+pub(crate) const RICH_NOTES: &str = "\u{1e}NOTES\u{1e}";
 
 #[derive(Clone, Copy)]
 struct Line<'a> {
@@ -254,7 +262,7 @@ fn event(line: Line<'_>, children: &[Line<'_>]) -> Event {
     let kind = field(children, 2, "TYPE");
     let (place, lat, lng) = place_coords(children);
     Event {
-        kind: if line.tag == "EVEN" && !kind.is_empty() {
+        kind: if matches!(line.tag, "EVEN" | "FACT") && !kind.is_empty() {
             kind
         } else {
             line.tag
@@ -375,19 +383,64 @@ fn record<'a>(
                 match line.tag {
                     "NAME" => {
                         let raw_name = continued(line.value, children, 2);
+                        let given = continued(field(children, 2, "GIVN"), children, 3)
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        let child_surname = continued(field(children, 2, "SURN"), children, 3)
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        let slash_surname = raw_name
+                            .split_once('/')
+                            .and_then(|(_, after)| after.split_once('/'))
+                            .map(|(surname, _)| surname)
+                            .map(|surname| {
+                                surname.split_whitespace().collect::<Vec<_>>().join(" ")
+                            })
+                            .filter(|surname| !surname.is_empty());
                         if person.surname.is_empty() {
-                            if let Some((_, after)) = raw_name.split_once('/') {
-                                if let Some((sur, _)) = after.split_once('/') {
-                                    let cleaned =
-                                        sur.split_whitespace().collect::<Vec<_>>().join(" ");
-                                    if !cleaned.is_empty() {
-                                        person.surname = cleaned;
-                                    }
-                                }
+                            if let Some(surname) = slash_surname
+                                .as_deref()
+                                .filter(|surname| !surname.is_empty())
+                                .or_else(|| {
+                                    (!child_surname.is_empty()).then_some(child_surname.as_str())
+                                })
+                            {
+                                person.surname = surname.to_owned();
                             }
                         }
-                        let display = raw_name.replace('/', " ");
-                        let display = display.split_whitespace().collect::<Vec<_>>().join(" ");
+                        let raw_display = raw_name.replace('/', " ");
+                        let raw_display = raw_display
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        let has_slash = raw_name.contains('/');
+                        let display =
+                            if (raw_display.is_empty() || !has_slash)
+                                && (!given.is_empty() || !child_surname.is_empty())
+                            {
+                                let given_part = if given.is_empty() {
+                                    raw_display.as_str()
+                                } else {
+                                    given.as_str()
+                                };
+                                let surname_part = if child_surname.is_empty() {
+                                    slash_surname.as_deref().unwrap_or("")
+                                } else {
+                                    child_surname.as_str()
+                                };
+                                match (given_part.is_empty(), surname_part.is_empty()) {
+                                    (false, false) => {
+                                        format!("{given_part} {surname_part}")
+                                    }
+                                    (false, true) => given_part.to_owned(),
+                                    (true, false) => surname_part.to_owned(),
+                                    (true, true) => String::new(),
+                                }
+                            } else {
+                                raw_display
+                            };
                         if person.name.is_empty() {
                             person.name.clone_from(&display);
                         } else if !display.is_empty() && display != person.name {
@@ -452,7 +505,7 @@ fn record<'a>(
             let mut links = Links::default();
             for (line, children) in sections(lines, 1) {
                 match line.tag {
-                    "HUSB" | "WIFE" => links.unions.push(line.value),
+                    "HUSB" | "WIFE" | "PART" => links.unions.push(line.value),
                     "CHIL" => links.parents.push(line.value),
                     tag if EVENTS.contains(&tag) => {
                         event_evidence(line, children, &mut family.events, &mut family.evidence);
@@ -503,7 +556,201 @@ fn record<'a>(
     }
 }
 
-fn decode(bytes: &[u8]) -> Result<Cow<'_, str>, String> {
+#[derive(Clone, Copy)]
+enum Decoding {
+    Ansel,
+    Windows1252,
+    Cp437,
+}
+
+fn declared_charset(bytes: &[u8]) -> Option<String> {
+    let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
+    let head = &bytes[..bytes.len().min(8192)];
+    for raw in head.split(|&byte| byte == b'\n' || byte == b'\r') {
+        if raw.is_empty() {
+            continue;
+        }
+        let line = String::from_utf8_lossy(raw);
+        let mut parts = line.split_whitespace();
+        let Some(level) = parts.next() else { continue };
+        if !level.bytes().all(|byte| byte.is_ascii_digit()) {
+            continue;
+        }
+        let Some(tag) = parts.next() else { continue };
+        if tag.eq_ignore_ascii_case("CHAR") {
+            if let Some(value) = parts.next() {
+                return Some(value.to_ascii_uppercase());
+            }
+        }
+    }
+    None
+}
+
+fn decode_windows_1252(bytes: &[u8]) -> String {
+    const HIGH: [char; 32] = [
+        '\u{20ac}', '\u{0081}', '\u{201a}', '\u{0192}', '\u{201e}', '\u{2026}', '\u{2020}',
+        '\u{2021}', '\u{02c6}', '\u{2030}', '\u{0160}', '\u{2039}', '\u{0152}', '\u{008d}',
+        '\u{017d}', '\u{008f}', '\u{0090}', '\u{2018}', '\u{2019}', '\u{201c}', '\u{201d}',
+        '\u{2022}', '\u{2013}', '\u{2014}', '\u{02dc}', '\u{2122}', '\u{0161}', '\u{203a}',
+        '\u{0153}', '\u{009d}', '\u{017e}', '\u{0178}',
+    ];
+    bytes
+        .iter()
+        .map(|&byte| match byte {
+            0x80..=0x9f => HIGH[usize::from(byte - 0x80)],
+            _ => char::from(byte),
+        })
+        .collect()
+}
+
+fn decode_cp437(bytes: &[u8]) -> String {
+    const HIGH: [char; 128] = [
+        '\u{00c7}', '\u{00fc}', '\u{00e9}', '\u{00e2}', '\u{00e4}', '\u{00e0}', '\u{00e5}',
+        '\u{00e7}', '\u{00ea}', '\u{00eb}', '\u{00e8}', '\u{00ef}', '\u{00ee}', '\u{00ec}',
+        '\u{00c4}', '\u{00c5}', '\u{00c9}', '\u{00e6}', '\u{00c6}', '\u{00f4}', '\u{00f6}',
+        '\u{00f2}', '\u{00fb}', '\u{00f9}', '\u{00ff}', '\u{00d6}', '\u{00dc}', '\u{00a2}',
+        '\u{00a3}', '\u{00a5}', '\u{20a7}', '\u{0192}', '\u{00e1}', '\u{00ed}', '\u{00f3}',
+        '\u{00fa}', '\u{00f1}', '\u{00d1}', '\u{00aa}', '\u{00ba}', '\u{00bf}', '\u{2310}',
+        '\u{00ac}', '\u{00bd}', '\u{00bc}', '\u{00a1}', '\u{00ab}', '\u{00bb}', '\u{2591}',
+        '\u{2592}', '\u{2593}', '\u{2502}', '\u{2524}', '\u{2561}', '\u{2562}', '\u{2556}',
+        '\u{2555}', '\u{2563}', '\u{2551}', '\u{2557}', '\u{255d}', '\u{255c}', '\u{255b}',
+        '\u{2510}', '\u{2514}', '\u{2534}', '\u{252c}', '\u{251c}', '\u{2500}', '\u{253c}',
+        '\u{255e}', '\u{255f}', '\u{255a}', '\u{2554}', '\u{2569}', '\u{2566}', '\u{2560}',
+        '\u{2550}', '\u{256c}', '\u{2567}', '\u{2568}', '\u{2564}', '\u{2565}', '\u{2559}',
+        '\u{2558}', '\u{2552}', '\u{2553}', '\u{256b}', '\u{256a}', '\u{2518}', '\u{250c}',
+        '\u{2588}', '\u{2584}', '\u{258c}', '\u{2590}', '\u{2580}', '\u{03b1}', '\u{00df}',
+        '\u{0393}', '\u{03c0}', '\u{03a3}', '\u{03c3}', '\u{00b5}', '\u{03c4}', '\u{03a6}',
+        '\u{0398}', '\u{03a9}', '\u{03b4}', '\u{221e}', '\u{03c6}', '\u{03b5}', '\u{2229}',
+        '\u{2261}', '\u{00b1}', '\u{2265}', '\u{2264}', '\u{2320}', '\u{2321}', '\u{00f7}',
+        '\u{2248}', '\u{00b0}', '\u{2219}', '\u{00b7}', '\u{221a}', '\u{207f}', '\u{00b2}',
+        '\u{25a0}', '\u{00a0}',
+    ];
+    bytes
+        .iter()
+        .map(|&byte| match byte {
+            0x80..=0xff => HIGH[usize::from(byte - 0x80)],
+            _ => char::from(byte),
+        })
+        .collect()
+}
+
+fn ansel_combining(byte: u8) -> Option<char> {
+    Some(match byte {
+        0xe0 => '\u{0309}',
+        0xe1 => '\u{0300}',
+        0xe2 => '\u{0301}',
+        0xe3 => '\u{0302}',
+        0xe4 => '\u{0303}',
+        0xe5 => '\u{0304}',
+        0xe6 => '\u{0306}',
+        0xe7 => '\u{0307}',
+        0xe8 => '\u{0308}',
+        0xe9 => '\u{030c}',
+        0xea => '\u{030a}',
+        0xeb => '\u{fe20}',
+        0xec => '\u{fe21}',
+        0xed => '\u{0315}',
+        0xee => '\u{030b}',
+        0xef => '\u{0310}',
+        0xf0 => '\u{0327}',
+        0xf1 => '\u{0328}',
+        0xf2 => '\u{0323}',
+        0xf3 => '\u{0324}',
+        0xf4 => '\u{0325}',
+        0xf5 => '\u{0333}',
+        0xf6 => '\u{0332}',
+        0xf7 => '\u{0326}',
+        0xf8 => '\u{031c}',
+        0xf9 => '\u{032e}',
+        0xfa => '\u{fe22}',
+        0xfb => '\u{fe23}',
+        0xfc => '\u{0338}',
+        0xfe => '\u{0313}',
+        _ => return None,
+    })
+}
+
+fn ansel_character(byte: u8) -> Option<char> {
+    Some(match byte {
+        0xa0 => '\u{00a0}',
+        0xa1 => '\u{0141}',
+        0xa2 => '\u{00d8}',
+        0xa3 => '\u{0110}',
+        0xa4 => '\u{00de}',
+        0xa5 => '\u{00c6}',
+        0xa6 => '\u{0152}',
+        0xa7 => '\u{02b9}',
+        0xa8 => '\u{00b7}',
+        0xa9 => '\u{266d}',
+        0xaa => '\u{00ae}',
+        0xab => '\u{00b1}',
+        0xac => '\u{01a0}',
+        0xad => '\u{01af}',
+        0xae => '\u{02bc}',
+        0xb0 => '\u{02bb}',
+        0xb1 => '\u{0142}',
+        0xb2 => '\u{00f8}',
+        0xb3 => '\u{0111}',
+        0xb4 => '\u{00fe}',
+        0xb5 => '\u{00e6}',
+        0xb6 => '\u{0153}',
+        0xb7 => '\u{02ba}',
+        0xb8 => '\u{0131}',
+        0xb9 => '\u{00a3}',
+        0xba => '\u{00f0}',
+        0xbc => '\u{01a1}',
+        0xbd => '\u{01b0}',
+        0xbe => '\u{25a1}',
+        0xbf => '\u{25a0}',
+        0xc0 => '\u{00b0}',
+        0xc1 => '\u{2113}',
+        0xc2 => '\u{2117}',
+        0xc3 => '\u{00a9}',
+        0xc4 => '\u{266f}',
+        0xc5 => '\u{00bf}',
+        0xc6 => '\u{00a1}',
+        0xc7 => '\u{00df}',
+        0xc8 => '\u{20ac}',
+        0xcd => '\u{0065}',
+        0xce => '\u{006f}',
+        0xcf => '\u{00df}',
+        _ => return None,
+    })
+}
+
+fn decode_ansel(bytes: &[u8]) -> String {
+    // Combining marks precede their base character in ANSEL; emit base first,
+    // then compose with NFC where a precomposed character exists.
+    let mut raw = String::with_capacity(bytes.len() + bytes.len() / 4);
+    let mut pending: Vec<char> = Vec::new();
+    for &byte in bytes {
+        if byte == 0x8d || byte == 0x8e {
+            raw.extend(pending.drain(..));
+            raw.push(if byte == 0x8d { '\u{200d}' } else { '\u{200c}' });
+            continue;
+        }
+        if let Some(mark) = ansel_combining(byte) {
+            pending.push(mark);
+            continue;
+        }
+        let base = if byte < 0x80 {
+            Some(char::from(byte))
+        } else {
+            ansel_character(byte)
+        };
+        if let Some(base) = base {
+            raw.push(base);
+            raw.extend(pending.drain(..));
+        } else {
+            raw.extend(pending.drain(..));
+            raw.push('\u{fffd}');
+        }
+    }
+    raw.extend(pending);
+    raw.nfc().collect()
+}
+
+fn decode(bytes: &[u8]) -> Result<(Cow<'_, str>, Vec<String>), String> {
     if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {
         let little = bytes[0] == 0xff;
         let (units, remainder) = bytes[2..].as_chunks::<2>();
@@ -521,16 +768,51 @@ fn decode(bytes: &[u8]) -> Result<Cow<'_, str>, String> {
             })
             .collect();
         return String::from_utf16(&units)
-            .map(Cow::Owned)
+            .map(|text| (Cow::Owned(text), Vec::new()))
             .map_err(|_| "Fichero UTF-16 inválido.".into());
     }
-    std::str::from_utf8(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes))
-        .map(Cow::Borrowed)
-        .map_err(|_| "Codificación no admitida. Exporta el GEDCOM como UTF-8.".into())
+    let without_bom = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
+    if let Ok(text) = std::str::from_utf8(without_bom) {
+        return Ok((Cow::Borrowed(text), Vec::new()));
+    }
+    let declared = declared_charset(bytes);
+    let mut warnings = Vec::new();
+    let decoding = match declared.as_deref() {
+        Some("ANSEL") => Decoding::Ansel,
+        Some(
+            "ANSI" | "WINDOWS-1252" | "CP1252" | "MS-ANSI" | "WIN-1252" | "1252" | "LATIN1"
+            | "LATIN-1" | "ISO-8859-1" | "ISO8859-1" | "ISO_8859-1" | "8859-1" | "LATIN",
+        ) => Decoding::Windows1252,
+        Some("IBMPC" | "IBM-PC" | "CP437" | "IBM437" | "OEM") => Decoding::Cp437,
+        Some("ASCII" | "USASCII" | "US-ASCII" | "ANSI_X3.4-1968") => Decoding::Windows1252,
+        Some("UTF-8" | "UTF8") => {
+            warnings.push("El archivo no es UTF-8 válido; se interpretó como Windows-1252.".into());
+            Decoding::Windows1252
+        }
+        Some(other) => {
+            warnings.push(format!(
+                "Codificación GEDCOM no reconocida ({other}); se interpretó como Windows-1252."
+            ));
+            Decoding::Windows1252
+        }
+        None => {
+            warnings.push(
+                "No se declaró la codificación del GEDCOM; se interpretó como Windows-1252."
+                    .into(),
+            );
+            Decoding::Windows1252
+        }
+    };
+    let text = match decoding {
+        Decoding::Ansel => decode_ansel(without_bom),
+        Decoding::Windows1252 => decode_windows_1252(without_bom),
+        Decoding::Cp437 => decode_cp437(without_bom),
+    };
+    Ok((Cow::Owned(text), warnings))
 }
 
 pub(crate) fn parse(bytes: &[u8]) -> Result<Tree, String> {
-    let content = decode(bytes)?;
+    let (content, decode_warnings) = decode(bytes)?;
     if content.trim().is_empty() {
         return Err("El archivo está vacío.".into());
     }
@@ -541,6 +823,9 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Tree, String> {
         person_index: HashMap::with_capacity(est_people),
         ..Default::default()
     };
+    for warning in decode_warnings {
+        tree.warn(warning);
+    }
     let mut people_links = Vec::with_capacity(est_people);
     let mut family_links = Vec::with_capacity(est_people / 2);
     let mut records = Vec::with_capacity(32);
@@ -635,34 +920,127 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Tree, String> {
     Ok(tree)
 }
 
+pub(crate) fn is_occupation_event(event: &Event) -> bool {
+    if event.value.trim().is_empty() {
+        return false;
+    }
+    if event.kind.eq_ignore_ascii_case("OCCU")
+        || event.kind.eq_ignore_ascii_case("OCCUPATION")
+        || event.kind.eq_ignore_ascii_case("PROFESSION")
+        || event.kind.eq_ignore_ascii_case("PROFESIÓN")
+        || event.kind.eq_ignore_ascii_case("PROFESION")
+        || event.kind.eq_ignore_ascii_case("OCUPACIÓN")
+        || event.kind.eq_ignore_ascii_case("OCUPACION")
+        || event.kind.eq_ignore_ascii_case("OFICIO")
+    {
+        return true;
+    }
+    event.kind == "FACT"
+        && event
+            .value
+            .chars()
+            .any(|character| character.is_alphabetic())
+}
+
+fn push_event_search(
+    event: &Event,
+    places: &mut String,
+    values: &mut String,
+    occupations: &mut String,
+    dates: &mut String,
+    include_occupation: bool,
+) {
+    push_normalized(places, &event.place);
+    push_normalized(values, &event.value);
+    if include_occupation && is_occupation_event(event) {
+        push_normalized(occupations, &event.value);
+    }
+    push_normalized(dates, &event.date);
+}
+
+fn push_note_search(notes: &mut String, tree_notes: &HashMap<String, String>, note: &str) {
+    let resolved = tree_notes.get(note).map_or(note, String::as_str);
+    push_normalized(notes, resolved);
+}
+
 fn build_rich_search(tree: &mut Tree) {
     let families = &tree.families;
     let sources = &tree.sources;
+    let tree_notes = &tree.notes;
     for person in &mut tree.people {
-        let mut buf = String::new();
+        let mut places = String::new();
+        let mut values = String::new();
+        let mut occupations = String::new();
+        let mut dates = String::new();
+        let mut source_titles = String::new();
+        let mut nicknames = String::new();
+        let mut notes = String::new();
+        for nick in &person.nicknames {
+            push_normalized(&mut nicknames, nick);
+        }
         for event in &person.events {
-            push_normalized(&mut buf, &event.place);
-            push_normalized(&mut buf, &event.date);
-            push_normalized(&mut buf, &event.value);
+            push_event_search(
+                event,
+                &mut places,
+                &mut values,
+                &mut occupations,
+                &mut dates,
+                true,
+            );
         }
         for id in &person.evidence.source_ids {
             if let Some(src) = sources.get(id) {
-                push_normalized(&mut buf, &src.title);
+                push_normalized(&mut source_titles, &src.title);
             }
+        }
+        for note in &person.evidence.notes {
+            push_note_search(&mut notes, tree_notes, note);
         }
         for &f in &person.unions {
             let fam = &families[f];
             for event in &fam.events {
-                push_normalized(&mut buf, &event.place);
-                push_normalized(&mut buf, &event.date);
-                push_normalized(&mut buf, &event.value);
+                push_event_search(
+                    event,
+                    &mut places,
+                    &mut values,
+                    &mut occupations,
+                    &mut dates,
+                    false,
+                );
             }
             for id in &fam.evidence.source_ids {
                 if let Some(src) = sources.get(id) {
-                    push_normalized(&mut buf, &src.title);
+                    push_normalized(&mut source_titles, &src.title);
                 }
             }
+            for note in &fam.evidence.notes {
+                push_note_search(&mut notes, tree_notes, note);
+            }
         }
+        let mut buf = String::with_capacity(
+            places.len()
+                + values.len()
+                + occupations.len()
+                + dates.len()
+                + source_titles.len()
+                + nicknames.len()
+                + notes.len()
+                + 160,
+        );
+        buf.push_str(RICH_PLACES);
+        buf.push_str(&places);
+        buf.push_str(RICH_VALUES);
+        buf.push_str(&values);
+        buf.push_str(RICH_OCCUPATIONS);
+        buf.push_str(&occupations);
+        buf.push_str(RICH_DATES);
+        buf.push_str(&dates);
+        buf.push_str(RICH_SOURCES);
+        buf.push_str(&source_titles);
+        buf.push_str(RICH_NICKNAMES);
+        buf.push_str(&nicknames);
+        buf.push_str(RICH_NOTES);
+        buf.push_str(&notes);
         person.rich_search = buf;
     }
 }

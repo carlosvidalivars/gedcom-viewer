@@ -210,8 +210,21 @@ fn resolve_note<'a>(tree: &'a Tree, raw: &'a str) -> &'a str {
     tree.notes.get(raw).map_or(raw, String::as_str)
 }
 
+fn rich_section<'a>(rich: &'a str, marker: &str) -> &'a str {
+    let Some(start) = rich.find(marker) else {
+        return "";
+    };
+    let rest = &rich[start + marker.len()..];
+    let end = rest.find('\u{1e}').unwrap_or(rest.len());
+    &rest[..end]
+}
+
+fn rich_non_notes(rich: &str) -> &str {
+    rich.find(gedcom::RICH_NOTES)
+        .map_or(rich, |index| &rich[..index])
+}
+
 fn person_matches_scope(
-    tree: &Tree,
     person: &Person,
     scope: Scope,
     value: &str,
@@ -219,82 +232,26 @@ fn person_matches_scope(
 ) -> bool {
     match scope {
         Scope::All => {
-            person.search.contains(value) || matches_text(&person.rich_search, value, month)
+            person.search.contains(value)
+                || matches_text(rich_non_notes(&person.rich_search), value, month)
         }
         Scope::Identity => person.search.contains(value),
-        Scope::Nickname => person
-            .nicknames
-            .iter()
-            .any(|nick| gedcom::normalize(nick).contains(value)),
-        Scope::Place => {
-            if !person.rich_search.contains(value) {
-                return false;
-            }
-            person
-                .events
-                .iter()
-                .any(|e| !e.place.is_empty() && gedcom::normalize(&e.place).contains(value))
-                || person.unions.iter().any(|&f| {
-                    tree.families[f]
-                        .events
-                        .iter()
-                        .any(|e| !e.place.is_empty() && gedcom::normalize(&e.place).contains(value))
-                })
+        Scope::Nickname => {
+            rich_section(&person.rich_search, gedcom::RICH_NICKNAMES).contains(value)
         }
+        Scope::Place => rich_section(&person.rich_search, gedcom::RICH_PLACES).contains(value),
         Scope::Occupation => {
-            if !person.rich_search.contains(value) {
-                return false;
-            }
-            person
-                .events
-                .iter()
-                .any(|e| !e.value.is_empty() && gedcom::normalize(&e.value).contains(value))
+            rich_section(&person.rich_search, gedcom::RICH_OCCUPATIONS).contains(value)
         }
-        Scope::Date => {
-            if !matches_text(&person.rich_search, value, month) {
-                return false;
-            }
-            person
-                .events
-                .iter()
-                .any(|e| !e.date.is_empty() && matches_text(&gedcom::normalize(&e.date), value, month))
-                || person.unions.iter().any(|&f| {
-                    tree.families[f].events.iter().any(|e| {
-                        !e.date.is_empty() && matches_text(&gedcom::normalize(&e.date), value, month)
-                    })
-                })
-        }
+        Scope::Date => matches_text(
+            rich_section(&person.rich_search, gedcom::RICH_DATES),
+            value,
+            month,
+        ),
         Scope::Source => {
-            if !person.rich_search.contains(value) {
-                return false;
-            }
-            let check = |ids: &[String]| {
-                ids.iter().any(|id| {
-                    tree.sources
-                        .get(id)
-                        .is_some_and(|s| gedcom::normalize(&s.title).contains(value))
-                })
-            };
-            check(&person.evidence.source_ids)
-                || person
-                    .unions
-                    .iter()
-                    .any(|&f| check(&tree.families[f].evidence.source_ids))
+            rich_section(&person.rich_search, gedcom::RICH_SOURCES).contains(value)
         }
-        Scope::Notes => {
-            person
-                .evidence
-                .notes
-                .iter()
-                .any(|n| gedcom::normalize(resolve_note(tree, n)).contains(value))
-                || person.unions.iter().any(|&f| {
-                    tree.families[f]
-                        .evidence
-                        .notes
-                        .iter()
-                        .any(|n| gedcom::normalize(resolve_note(tree, n)).contains(value))
-                })
-        }
+        Scope::Notes => rich_section(&person.rich_search, gedcom::RICH_NOTES).contains(value),
     }
 }
 
@@ -453,9 +410,15 @@ fn explain_match(
                     && (*scope == Scope::Occupation || !norm_name.contains(value.as_str()))
                 {
                     for event in &person.events {
-                        if !event.value.is_empty()
-                            && gedcom::normalize(&event.value).contains(value.as_str())
+                        if event.value.is_empty() {
+                            continue;
+                        }
+                        if *scope == Scope::Occupation
+                            && !gedcom::is_occupation_event(event)
                         {
+                            continue;
+                        }
+                        if gedcom::normalize(&event.value).contains(value.as_str()) {
                             let detail = event
                                 .value
                                 .split_whitespace()
@@ -553,9 +516,10 @@ fn score_match(person: &Person, trimmed_query: &str, terms: &[Term]) -> u8 {
         }
         return 3;
     }
+    let rich = rich_non_notes(&person.rich_search);
     if text_terms
         .iter()
-        .all(|term| contains_word(&person.search, term) || contains_word(&person.rich_search, term))
+        .all(|term| contains_word(&person.search, term) || contains_word(rich, term))
     {
         return 4;
     }
@@ -583,7 +547,7 @@ fn execute<'a>(
                 scope,
                 value,
                 month_gedcom,
-            } => person_matches_scope(tree, person, *scope, value, *month_gedcom),
+            } => person_matches_scope(person, *scope, value, *month_gedcom),
             Term::YearRange(start, end) => person_matches_year_range(tree, person, *start, *end),
             Term::Sex(expected) => person.sex == *expected,
         });

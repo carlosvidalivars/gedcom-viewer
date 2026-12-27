@@ -110,8 +110,9 @@ pub(super) fn positions(
 
     let mut x = vec![0.0; generations.len()];
     let mut targets = vec![0.0; blocks.len()];
+    let mut pools: Vec<Pool> = Vec::new();
     for row in rows.values() {
-        pack(row, &blocks, &targets, &mut x);
+        pack(row, &blocks, &targets, &mut x, &mut pools);
     }
 
     let mut links = Links::new();
@@ -136,41 +137,30 @@ pub(super) fn positions(
     let mut rows_scratch = rows.clone();
     let mut align_targets = vec![0.0; blocks.len()];
     let mut align_rank = vec![0; blocks.len()];
+    let mut parent_order = Vec::new();
     let mut crossing_edges = Vec::new();
     let mut crossing_targets = Vec::new();
     let mut crossing_counts = Vec::new();
-    let mut consider = |positions: &[f32], rows: &BTreeMap<i32, Vec<usize>>| {
-        candidate.copy_from_slice(positions);
-        for (&generation, row) in rows {
-            let dst = rows_scratch.get_mut(&generation).unwrap();
-            dst.clear();
-            dst.extend_from_slice(row);
-        }
-        align_blocks(
-            &align_index,
-            &mut rows_scratch,
-            &blocks,
-            &sibling_order,
-            &mut align_targets,
-            &mut align_rank,
-            &mut candidate,
-        );
-        // Keep long connectors costly even when the endpoint order looks better.
-        let score = cost(unions, &candidate)
-            + CROSSING_COST
-                * crossings(
-                    &links,
-                    &candidate,
-                    &mut crossing_edges,
-                    &mut crossing_targets,
-                    &mut crossing_counts,
-                ) as f64;
-        if score < best_score {
-            best_score = score;
-            std::mem::swap(&mut best, &mut candidate);
-        }
-    };
-    consider(&x, &rows);
+    consider(
+        &x,
+        &rows,
+        &mut rows_scratch,
+        &align_index,
+        &blocks,
+        &sibling_order,
+        &mut align_targets,
+        &mut align_rank,
+        &mut parent_order,
+        &mut candidate,
+        unions,
+        &links,
+        &mut crossing_edges,
+        &mut crossing_targets,
+        &mut crossing_counts,
+        &mut best,
+        &mut best_score,
+        &mut pools,
+    );
     let mut sums = vec![0.0; x.len()];
     let mut weights = vec![0.0; x.len()];
     for (above, below) in [
@@ -211,19 +201,54 @@ pub(super) fn positions(
                 .sum::<f32>()
                 / block.len() as f32;
         }
+        let mut changed = false;
         for row in rows.values_mut() {
-            row.sort_by(|&a, &b| targets[a].total_cmp(&targets[b]));
-            pack(row, &blocks, &targets, &mut x);
+            let mut sorted = true;
+            for pair in row.windows(2) {
+                if targets[pair[0]].total_cmp(&targets[pair[1]])
+                    == std::cmp::Ordering::Greater
+                {
+                    sorted = false;
+                    break;
+                }
+            }
+            if !sorted {
+                row.sort_by(|&a, &b| targets[a].total_cmp(&targets[b]));
+                changed = true;
+            }
+            changed |= pack(row, &blocks, &targets, &mut x, &mut pools);
         }
-        consider(&x, &rows);
+        if changed {
+            consider(
+                &x,
+                &rows,
+                &mut rows_scratch,
+                &align_index,
+                &blocks,
+                &sibling_order,
+                &mut align_targets,
+                &mut align_rank,
+                &mut parent_order,
+                &mut candidate,
+                unions,
+                &links,
+                &mut crossing_edges,
+                &mut crossing_targets,
+                &mut crossing_counts,
+                &mut best,
+                &mut best_score,
+                &mut pools,
+            );
+        }
     }
 
     // Sweep each half away from the central row so neighboring family blocks
     // follow the order of their connections in the already arranged row.
     for _ in 0..3 {
+        let mut changed = false;
         for (&generation, layer) in links.range(..0).rev() {
             if let Some(row) = rows.get_mut(&generation) {
-                order_layer(
+                changed |= order_layer(
                     row,
                     &blocks,
                     layer,
@@ -232,12 +257,13 @@ pub(super) fn positions(
                     &mut targets,
                     &mut sums,
                     &mut weights,
+                    &mut pools,
                 );
             }
         }
         for (&generation, layer) in links.range(0..) {
             if let Some(row) = rows.get_mut(&(generation + 1)) {
-                order_layer(
+                changed |= order_layer(
                     row,
                     &blocks,
                     layer,
@@ -246,10 +272,32 @@ pub(super) fn positions(
                     &mut targets,
                     &mut sums,
                     &mut weights,
+                    &mut pools,
                 );
             }
         }
-        consider(&x, &rows);
+        if changed {
+            consider(
+                &x,
+                &rows,
+                &mut rows_scratch,
+                &align_index,
+                &blocks,
+                &sibling_order,
+                &mut align_targets,
+                &mut align_rank,
+                &mut parent_order,
+                &mut candidate,
+                unions,
+                &links,
+                &mut crossing_edges,
+                &mut crossing_targets,
+                &mut crossing_counts,
+                &mut best,
+                &mut best_score,
+                &mut pools,
+            );
+        }
     }
     if !direct_ancestry {
         align_descendant_blocks(
@@ -259,6 +307,7 @@ pub(super) fn positions(
             &sibling_order,
             links.range(..0),
             &mut best,
+            &mut pools,
         );
     }
     compact_married_partners(&blocks, unions, &mut best);
@@ -273,10 +322,65 @@ pub(super) fn positions(
             &sibling_order,
             links.range(0..),
             &mut best,
+            &mut pools,
         );
         compact_married_partners(&blocks, unions, &mut best);
     }
     best
+}
+
+#[allow(clippy::too_many_arguments)]
+fn consider(
+    positions: &[f32],
+    rows: &BTreeMap<i32, Vec<usize>>,
+    rows_scratch: &mut BTreeMap<i32, Vec<usize>>,
+    align_index: &AlignIndex,
+    blocks: &[Vec<usize>],
+    sibling_order: &BlockOrder,
+    align_targets: &mut [f32],
+    align_rank: &mut [usize],
+    parent_order: &mut Vec<(usize, usize)>,
+    candidate: &mut Vec<f32>,
+    unions: &[Union<'_>],
+    links: &Links<'_>,
+    crossing_edges: &mut Vec<(f32, f32)>,
+    crossing_targets: &mut Vec<f32>,
+    crossing_counts: &mut Vec<usize>,
+    best: &mut Vec<f32>,
+    best_score: &mut f64,
+    pools: &mut Vec<Pool>,
+) {
+    candidate.copy_from_slice(positions);
+    for (&generation, row) in rows {
+        let dst = rows_scratch.get_mut(&generation).unwrap();
+        dst.clear();
+        dst.extend_from_slice(row);
+    }
+    align_blocks(
+        align_index,
+        rows_scratch,
+        blocks,
+        sibling_order,
+        align_targets,
+        align_rank,
+        parent_order,
+        candidate,
+        pools,
+    );
+    // Keep long connectors costly even when the endpoint order looks better.
+    let score = cost(unions, candidate)
+        + CROSSING_COST
+            * crossings(
+                links,
+                candidate,
+                crossing_edges,
+                crossing_targets,
+                crossing_counts,
+            ) as f64;
+    if score < *best_score {
+        *best_score = score;
+        std::mem::swap(best, candidate);
+    }
 }
 
 fn compact_married_partners(blocks: &[Vec<usize>], unions: &[Union<'_>], x: &mut [f32]) {
@@ -312,6 +416,7 @@ fn compact_married_partners(blocks: &[Vec<usize>], unions: &[Union<'_>], x: &mut
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn order_layer(
     row: &mut [usize],
     blocks: &[Vec<usize>],
@@ -321,7 +426,8 @@ fn order_layer(
     targets: &mut [f32],
     sums: &mut [f32],
     weights: &mut [f32],
-) {
+    pools: &mut Vec<Pool>,
+) -> bool {
     for &i in row.iter().flat_map(|&id| &blocks[id]) {
         sums[i] = x[i] * 0.15;
         weights[i] = 0.15;
@@ -341,8 +447,18 @@ fn order_layer(
         let block = &blocks[id];
         targets[id] = block.iter().map(|&i| sums[i] / weights[i]).sum::<f32>() / block.len() as f32;
     }
-    row.sort_by(|&a, &b| targets[a].total_cmp(&targets[b]));
-    pack(row, blocks, targets, x);
+    let mut sorted = true;
+    for pair in row.windows(2) {
+        if targets[pair[0]].total_cmp(&targets[pair[1]]) == std::cmp::Ordering::Greater {
+            sorted = false;
+            break;
+        }
+    }
+    if !sorted {
+        row.sort_by(|&a, &b| targets[a].total_cmp(&targets[b]));
+    }
+    let packed = pack(row, blocks, targets, x, pools);
+    !sorted || packed
 }
 
 fn crossings(
@@ -419,6 +535,7 @@ fn align_descendant_blocks<'a>(
     sibling_order: &BlockOrder,
     links: impl Iterator<Item = (&'a i32, &'a Vec<(&'a [usize], usize)>)>,
     x: &mut [f32],
+    pools: &mut Vec<Pool>,
 ) {
     let mut attachments = vec![(0.0, 0.0, 0); blocks.len()];
     let mut origins = vec![0.0; blocks.len()];
@@ -453,7 +570,7 @@ fn align_descendant_blocks<'a>(
         if let Some(order) = sibling_order.get(&generation) {
             enforce_order(row, order, &[], &mut rank);
         }
-        pack(row, blocks, &targets, x);
+        pack(row, blocks, &targets, x, pools);
     }
 }
 
@@ -490,6 +607,7 @@ impl AlignIndex {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn align_blocks(
     index: &AlignIndex,
     rows: &mut BTreeMap<i32, Vec<usize>>,
@@ -497,12 +615,13 @@ fn align_blocks(
     sibling_order: &BlockOrder,
     targets: &mut [f32],
     rank: &mut [usize],
+    parent_order: &mut Vec<(usize, usize)>,
     x: &mut [f32],
+    pools: &mut Vec<Pool>,
 ) {
     for (id, block) in blocks.iter().enumerate() {
         targets[id] = center(block, x).unwrap();
     }
-    let mut parent_order = Vec::new();
     // Fix younger rows first so each older row follows the final spouse order.
     for (&generation, row) in rows.iter_mut().rev() {
         parent_order.clear();
@@ -524,8 +643,8 @@ fn align_blocks(
         }
 
         row.sort_by(|&a, &b| targets[a].total_cmp(&targets[b]));
-        if enforce_order(row, sibling_order, &parent_order, rank) {
-            pack(row, blocks, targets, x);
+        if enforce_order(row, sibling_order, parent_order, rank) {
+            pack(row, blocks, targets, x, pools);
         }
     }
 }
@@ -650,8 +769,14 @@ impl Pool {
 
 // Fit preferred positions while enforcing a full card slot between neighbors.
 // Pooling adjacent groups lets a narrow row sit above its own branch.
-fn pack(row: &[usize], blocks: &[Vec<usize>], targets: &[f32], x: &mut [f32]) {
-    let mut pools: Vec<Pool> = Vec::new();
+fn pack(
+    row: &[usize],
+    blocks: &[Vec<usize>],
+    targets: &[f32],
+    x: &mut [f32],
+    pools: &mut Vec<Pool>,
+) -> bool {
+    pools.clear();
     let mut first = 0.0;
     for (start, &id) in row.iter().enumerate() {
         let weight = blocks[id].len() as f32;
@@ -674,18 +799,24 @@ fn pack(row: &[usize], blocks: &[Vec<usize>], targets: &[f32], x: &mut [f32]) {
             left.weight += right.weight;
         }
     }
+    let mut changed = false;
     let mut slot = 0.0;
     for (index, pool) in pools.iter().enumerate() {
         let end = pools.get(index + 1).map_or(row.len(), |next| next.start);
         let offset = pool.mean();
         for &id in &row[pool.start..end] {
             for &node in &blocks[id] {
-                x[node] = offset + slot;
+                let value = offset + slot;
+                if x[node].to_bits() != value.to_bits() {
+                    changed = true;
+                    x[node] = value;
+                }
                 slot += COLUMN;
             }
             slot += FAMILY_GAP;
         }
     }
+    changed
 }
 
 struct Groups {

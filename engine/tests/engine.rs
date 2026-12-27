@@ -1646,3 +1646,346 @@ fn search_supports_places_occupations_dates_ranges_sources_prefixes_and_notes() 
     let note_prefix = json(&tree.search_scoped("nota:argelia", "all", 20));
     assert_eq!(ids(&note_prefix["results"]), ["@I1@"]);
 }
+
+#[test]
+fn imports_windows_1252_and_latin1_gedcom_files() {
+    let mut cp1252 = Vec::new();
+    cp1252.extend_from_slice(b"0 HEAD\n1 GEDC\n2 VERS 5.5.1\n1 CHAR ANSI\n");
+    cp1252.extend_from_slice(b"0 @I1@ INDI\n1 NAME Mar");
+    cp1252.push(0xed); // í
+    cp1252.extend_from_slice(b"a /Pe");
+    cp1252.push(0xf1); // ñ
+    cp1252.extend_from_slice(b"a/\n1 BIRT\n2 DATE 1900\n2 PLAC Espa");
+    cp1252.push(0xf1);
+    cp1252.extend_from_slice(b"a\n1 NOTE Precio 100");
+    cp1252.push(0x80); // €
+    cp1252.extend_from_slice(b" ");
+    cp1252.push(0x93); // “
+    cp1252.extend_from_slice(b"cita");
+    cp1252.push(0x94); // ”
+    cp1252.extend_from_slice(b"\n0 TRLR\n");
+    let tree = Tree::parse(&cp1252).unwrap();
+    let details = json(&tree.details("@I1@").unwrap());
+    assert_eq!(details["name"], "María Peña");
+    assert_eq!(details["events"][0]["place"], "España");
+    assert_eq!(details["notes"][0], "Precio 100€ “cita”");
+    assert_eq!(ids(&json(&tree.search("maria pena", 10))), ["@I1@"]);
+    assert_eq!(json(&tree.stats())["warningCount"], 0);
+
+    let mut latin1 = Vec::new();
+    latin1.extend_from_slice(b"0 HEAD\n1 CHAR LATIN1\n0 @I1@ INDI\n1 NAME Jos");
+    latin1.push(0xe9);
+    latin1.extend_from_slice(b" /Mu");
+    latin1.push(0xf1);
+    latin1.extend_from_slice(b"oz/\n1 BIRT\n2 PLAC C");
+    latin1.push(0xe1);
+    latin1.extend_from_slice(b"diz\n0 TRLR\n");
+    let latin_tree = Tree::parse(&latin1).unwrap();
+    let latin_details = json(&latin_tree.details("@I1@").unwrap());
+    assert_eq!(latin_details["name"], "José Muñoz");
+    assert_eq!(latin_details["events"][0]["place"], "Cádiz");
+    assert_eq!(json(&latin_tree.stats())["warningCount"], 0);
+
+    let mut fallback = Vec::new();
+    fallback.extend_from_slice(b"0 HEAD\n0 @I1@ INDI\n1 NAME Pe");
+    fallback.push(0xf1);
+    fallback.extend_from_slice(b"a\n0 TRLR\n");
+    let fallback_tree = Tree::parse(&fallback).unwrap();
+    let fallback_details = json(&fallback_tree.details("@I1@").unwrap());
+    assert_eq!(fallback_details["name"], "Peña");
+    assert_eq!(json(&fallback_tree.stats())["warningCount"], 1);
+}
+
+#[test]
+fn imports_ansel_spanish_diacritics_and_special_letters() {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"0 HEAD\n1 GEDC\n2 VERS 5.5.1\n1 CHAR ANSEL\n0 @I1@ INDI\n1 NAME Mar");
+    bytes.extend_from_slice(&[0xe2, b'i']); // í
+    bytes.extend_from_slice(b"a /Pe");
+    bytes.extend_from_slice(&[0xe4, b'n']); // ñ
+    bytes.extend_from_slice(b"a/\n1 BIRT\n2 DATE 1900\n2 PLAC ");
+    bytes.extend_from_slice(&[0xe2, b'A']); // Á
+    bytes.extend_from_slice(b"vila\n1 NOTE ");
+    bytes.push(0xc5); // ¿
+    bytes.extend_from_slice(b"Qu");
+    bytes.extend_from_slice(&[0xe2, b'e']); // é
+    bytes.extend_from_slice(b"? ");
+    bytes.push(0xc6); // ¡
+    bytes.extend_from_slice(b"S");
+    bytes.extend_from_slice(&[0xe2, b'i']); // í
+    bytes.extend_from_slice(b"! Stra");
+    bytes.push(0xc7); // ß
+    bytes.extend_from_slice(b"e\n0 @I2@ INDI\n1 NAME ");
+    bytes.push(0xa1); // Ł
+    bytes.extend_from_slice(b"ukasz /");
+    bytes.push(0xa2); // Ø
+    bytes.extend_from_slice(b"stergaard/\n0 TRLR\n");
+    let tree = Tree::parse(&bytes).unwrap();
+    let first = json(&tree.details("@I1@").unwrap());
+    assert_eq!(first["name"], "María Peña");
+    assert_eq!(first["events"][0]["place"], "Ávila");
+    assert_eq!(first["notes"][0], "¿Qué? ¡Sí! Straße");
+    let second = json(&tree.details("@I2@").unwrap());
+    assert_eq!(second["name"], "Łukasz Østergaard");
+    assert_eq!(ids(&json(&tree.search("maria pena", 10))), ["@I1@"]);
+    assert_eq!(json(&tree.stats())["warningCount"], 0);
+}
+
+#[test]
+fn supports_gedcom7_part_fact_and_occupation_scope_accuracy() {
+    let input = "\
+0 HEAD
+1 GEDC
+2 VERS 7.0
+0 @I1@ INDI
+1 NAME Juan /Pérez/
+1 FACT Carpintero
+2 DATE 1920
+0 @I2@ INDI
+1 NAME Ana /López/
+1 FACT Profesora
+2 TYPE Occupation
+0 @I3@ INDI
+1 NAME Bebé /Pérez/
+1 BIRT Nacimiento
+2 DATE 1925
+1 DEAT Accidente
+1 FACT 1943
+2 TYPE Military Service
+0 @F1@ FAM
+1 PART @I1@
+1 PART @I2@
+1 CHIL @I3@
+1 MARR
+2 DATE 1919
+0 TRLR
+";
+    let tree = Tree::parse(input.as_bytes()).unwrap();
+    let juan = json(&tree.details("@I1@").unwrap());
+    assert_eq!(juan["events"][0]["kind"], "FACT");
+    assert_eq!(juan["events"][0]["value"], "Carpintero");
+    assert_eq!(juan["events"][0]["date"], "1920");
+    let ana = json(&tree.details("@I2@").unwrap());
+    assert_eq!(ana["events"][0]["kind"], "Occupation");
+    assert_eq!(ana["events"][0]["value"], "Profesora");
+    let bebe = json(&tree.details("@I3@").unwrap());
+    assert_eq!(bebe["events"][0]["kind"], "BIRT");
+    assert_eq!(bebe["events"][0]["value"], "Nacimiento");
+    assert_eq!(bebe["events"][2]["kind"], "Military Service");
+    assert_eq!(juan["families"][0]["adults"][0]["id"], "@I2@");
+    assert_eq!(juan["families"][0]["children"][0]["id"], "@I3@");
+    assert_eq!(ana["families"][0]["adults"][0]["id"], "@I1@");
+
+    let carpenter = json(&tree.search_scoped("carpintero", "occupation", 20));
+    assert_eq!(ids(&carpenter["results"]), ["@I1@"]);
+    assert_eq!(carpenter["results"][0]["matchField"], "occupation");
+    assert_eq!(carpenter["results"][0]["matchText"], "Carpintero");
+    let teacher = json(&tree.search_scoped("profesora", "occupation", 20));
+    assert_eq!(ids(&teacher["results"]), ["@I2@"]);
+    assert_eq!(teacher["results"][0]["matchField"], "occupation");
+    assert!(
+        ids(&json(&tree.search_scoped("nacimiento", "occupation", 20))["results"]).is_empty()
+    );
+    assert!(ids(&json(&tree.search_scoped("accidente", "occupation", 20))["results"]).is_empty());
+    assert!(ids(&json(&tree.search_scoped("military", "occupation", 20))["results"]).is_empty());
+}
+
+#[test]
+fn falls_back_to_given_and_surname_subtags_when_name_is_missing_or_unslashed() {
+    let input = "\
+0 HEAD
+1 CHAR UTF-8
+0 @I1@ INDI
+1 NAME
+2 GIVN Juan
+2 SURN Pérez
+0 @I2@ INDI
+1 NAME María
+2 GIVN María
+2 SURN Gómez
+0 @I3@ INDI
+1 NAME //
+2 GIVN Ana
+2 SURN Ruiz
+0 @I4@ INDI
+1 NAME Pedro /Sánchez/
+2 GIVN Pedro
+2 SURN Sánchez
+0 TRLR
+";
+    let tree = Tree::parse(input.as_bytes()).unwrap();
+    assert_eq!(json(&tree.details("@I1@").unwrap())["name"], "Juan Pérez");
+    assert_eq!(json(&tree.details("@I2@").unwrap())["name"], "María Gómez");
+    assert_eq!(json(&tree.details("@I3@").unwrap())["name"], "Ana Ruiz");
+    let pedro = json(&tree.details("@I4@").unwrap());
+    assert_eq!(pedro["name"], "Pedro Sánchez");
+    assert!(pedro.get("alternateNames").is_none());
+    assert_eq!(ids(&json(&tree.search("juan perez", 10))), ["@I1@"]);
+    assert_eq!(ids(&json(&tree.search("maria gomez", 10))), ["@I2@"]);
+}
+
+#[test]
+fn parses_double_year_and_julian_dates_for_timeline_and_search() {
+    let input = "\
+0 HEAD
+1 CHAR UTF-8
+0 @I1@ INDI
+1 NAME Antiguo /Uno/
+1 BIRT
+2 DATE @#DJULIAN@ 12 FEB 1720/21
+0 @I2@ INDI
+1 NAME Antiguo /Dos/
+1 BIRT
+2 DATE 1720/1721
+0 @F1@ FAM
+1 HUSB @I1@
+1 WIFE @I2@
+1 MARR
+2 DATE @#DJULIAN@ 1720/21
+0 TRLR
+";
+    let tree = Tree::parse(input.as_bytes()).unwrap();
+    let report = json(&tree.insights("@I1@").unwrap());
+    let timeline = report["timeline"].as_array().unwrap();
+    assert_eq!(timeline.len(), 3);
+    assert!(timeline.iter().all(|item| item["year"] == 1720));
+    assert!(
+        timeline
+            .iter()
+            .any(|item| item["date"] == "@#DJULIAN@ 12 FEB 1720/21" && item["month"] == 2 && item["day"] == 12)
+    );
+    let found = json(&tree.search_scoped("1720-1720", "date", 20));
+    assert_eq!(ids(&found["results"]), ["@I1@", "@I2@"]);
+}
+
+#[test]
+fn insights_skip_quality_warnings_for_bounded_and_wide_range_dates() {
+    let input = "\
+0 HEAD
+1 CHAR UTF-8
+0 @I1@ INDI
+1 NAME Hijo /Límite/
+1 SEX M
+1 BIRT
+2 DATE BEF 1800
+1 DEAT
+2 DATE BEF 1830
+0 @I2@ INDI
+1 NAME Padre /Límite/
+1 SEX M
+1 BIRT
+2 DATE BEF 1800
+1 DEAT
+2 DATE BEF 1950
+0 @F1@ FAM
+1 HUSB @I2@
+1 CHIL @I1@
+0 @I3@ INDI
+1 NAME Madre /Póstuma/
+1 SEX F
+1 DEAT
+2 DATE BEF 1850
+0 @I4@ INDI
+1 NAME Hija /Póstuma/
+1 SEX F
+1 BIRT
+2 DATE BEF 1900
+0 @F2@ FAM
+1 WIFE @I3@
+1 CHIL @I4@
+0 @I5@ INDI
+1 NAME Progenitor /Rango/
+1 SEX M
+1 BIRT
+2 DATE BET 1800 AND 1830
+0 @I6@ INDI
+1 NAME Hijo /Rango/
+1 SEX M
+1 BIRT
+2 DATE BET 1800 AND 1810
+0 @F3@ FAM
+1 HUSB @I5@
+1 CHIL @I6@
+0 TRLR
+";
+    let tree = Tree::parse(input.as_bytes()).unwrap();
+    let report = json(&tree.insights("@I1@").unwrap());
+    let codes: Vec<_> = report["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|issue| issue["code"].as_str().unwrap())
+        .collect();
+    for forbidden in [
+        "death_before_birth",
+        "implausible_age",
+        "child_before_parent",
+        "young_parent",
+        "older_mother",
+        "birth_after_parent_death",
+    ] {
+        assert!(!codes.contains(&forbidden), "{forbidden}: {codes:?}");
+    }
+
+    let exact = "\
+0 HEAD
+1 CHAR UTF-8
+0 @I1@ INDI
+1 NAME Hijo /Exacto/
+1 SEX M
+1 BIRT
+2 DATE 1900
+1 DEAT
+2 DATE 1890
+0 @I2@ INDI
+1 NAME Padre /Exacto/
+1 SEX M
+1 BIRT
+2 DATE 1920
+0 @F1@ FAM
+1 HUSB @I2@
+1 CHIL @I1@
+0 TRLR
+";
+    let exact_tree = Tree::parse(exact.as_bytes()).unwrap();
+    let exact_report = json(&exact_tree.insights("@I1@").unwrap());
+    let exact_codes: Vec<_> = exact_report["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|issue| issue["code"].as_str().unwrap())
+        .collect();
+    assert!(exact_codes.contains(&"death_before_birth"));
+    assert!(exact_codes.contains(&"child_before_parent"));
+}
+
+#[test]
+fn insights_caps_large_timeline_to_500_sorted_events() {
+    let mut gedcom = String::from("0 HEAD\n1 CHAR UTF-8\n");
+    for index in 0..520 {
+        gedcom.push_str(&format!(
+            "0 @I{index}@ INDI\n1 NAME Persona {index}\n1 BIRT\n2 DATE {}\n",
+            1700 + index % 250
+        ));
+    }
+    gedcom.push_str("0 TRLR\n");
+    let tree = Tree::parse(gedcom.as_bytes()).unwrap();
+    let report = json(&tree.insights("@I0@").unwrap());
+    let timeline = report["timeline"].as_array().unwrap();
+    assert_eq!(timeline.len(), 500);
+    assert!(timeline.windows(2).all(|pair| {
+        let first = (
+            pair[0]["year"].as_i64().unwrap(),
+            pair[0]["month"].as_i64().unwrap(),
+            pair[0]["day"].as_i64().unwrap(),
+            pair[0]["kind"].as_str().unwrap(),
+        );
+        let second = (
+            pair[1]["year"].as_i64().unwrap(),
+            pair[1]["month"].as_i64().unwrap(),
+            pair[1]["day"].as_i64().unwrap(),
+            pair[1]["kind"].as_str().unwrap(),
+        );
+        first <= second
+    }));
+}
