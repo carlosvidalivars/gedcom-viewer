@@ -58,8 +58,19 @@ test('dense and large maps retain all locations without recursive stack growth',
   assert.equal(groupMapLocations(sparse, project).length, sparse.length);
 });
 
-test('exact minimum distance stays separate and invalid projections fail explicitly', () => {
-  assert.equal(groupMapLocations([point('a', 0), point('b', 54)], project).length, 2);
+test('locations split at 44 screen pixels and merge again below that distance', () => {
+  const locations = [point('a', 0), point('b', 44)];
+  assert.equal(groupMapLocations(locations, project).length, 2);
+  assert.equal(groupMapLocations(locations, p => ({ x: p.x * 0.99, y: p.y })).length, 1);
+});
+
+test('neighbouring groups leave enough space for both outer rings', () => {
+  const pairs = x => [point('a', 0), point('b', 0, 2), point('c', x), point('d', x, 2)];
+  assert.equal(groupMapLocations(pairs(46), project).length, 1);
+  assert.deepEqual(signature(groupMapLocations(pairs(48), project)), ['a,b', 'c,d']);
+});
+
+test('invalid projections fail explicitly', () => {
   assert.throws(() => groupMapLocations([point('a', NaN)], project), RangeError);
   assert.throws(() => groupMapLocations([point('a', 0, Infinity)], project), RangeError);
 });

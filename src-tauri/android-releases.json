@@ -1,6 +1,6 @@
 {
-  "latestVersion": "0.1.13",
-  "latestVersionCode": 1013,
+  "latestVersion": "0.1.14",
+  "latestVersionCode": 1014,
   "releases": [
     {
       "version": "0.1.1",
@@ -183,6 +183,20 @@
       "zipBytes": 7266616,
       "certSha256": "d54e18092d883ead7ae60749503bf2f6b91bc5791179483050289671ecfadb43",
       "note": "Mapas Vintage, Histórico y Archivo sin claves, agrupación de puntos y línea temporal sincronizada"
+    },
+    {
+      "version": "0.1.14",
+      "versionCode": 1014,
+      "builtAt": "2026-12-26T23:22:08.868Z",
+      "commit": "1b17e70",
+      "branch": "feat/compact-tree-navigation",
+      "dirty": true,
+      "apkName": "Linaje-v0.1.14-arm64.apk",
+      "apkBytes": 14960984,
+      "zipName": "Linaje-v0.1.14-arm64.zip",
+      "zipBytes": 7266284,
+      "certSha256": "d54e18092d883ead7ae60749503bf2f6b91bc5791179483050289671ecfadb43",
+      "note": "Etiquetas del mapa legibles en móvil y círculos que se separan con menos zoom"
     }
   ]
 }
