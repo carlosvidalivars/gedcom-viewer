@@ -51,18 +51,54 @@ async function thumbnail(source: PortraitSource, path: string, signal: AbortSign
   }
 }
 
+const offscreenAbort = 'offscreen';
+
 export function createPortraitCache(changed: () => void) {
   const entries = new Map<string, Texture>();
   const failed = new Set<string>();
-  const pending = new Set<string>();
+  const pending = new Map<string, AbortController>();
   let controller = new AbortController();
   let source: PortraitSource | undefined;
+  let wanted = new Set<string>();
+
+  function pump() {
+    const loader = source;
+    if (!loader) return;
+    const { signal } = controller;
+    for (const path of wanted) {
+      if (pending.size >= maxRequests) break;
+      if (entries.has(path) || pending.has(path) || failed.has(path)) continue;
+      const request = new AbortController();
+      pending.set(path, request);
+      const cancel = () => request.abort(offscreenAbort);
+      const timer = setTimeout(() => request.abort(), timeoutMs);
+      signal.addEventListener('abort', cancel, { once: true });
+      void thumbnail(loader, path, request.signal).catch(() => null).then(texture => {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', cancel);
+        if (pending.get(path) === request) pending.delete(path);
+        if (request.signal.aborted && (request.signal.reason === offscreenAbort || signal.aborted)) {
+          texture?.destroy(true);
+          return;
+        }
+        if (signal.aborted) {
+          texture?.destroy(true);
+          return;
+        }
+        if (texture) entries.set(path, texture);
+        else failed.add(path);
+        changed();
+        pump();
+      });
+    }
+  }
 
   return {
     setSource(next?: PortraitSource) {
       controller.abort();
       controller = new AbortController();
       pending.clear();
+      wanted = new Set();
       failed.clear();
       for (const texture of entries.values()) texture.destroy(true);
       entries.clear();
@@ -79,6 +115,7 @@ export function createPortraitCache(changed: () => void) {
     update(visible: Set<string>) {
       const loader = source;
       if (!loader) return;
+      wanted = new Set(visible);
       for (const [path, entry] of entries) {
         if (entries.size <= maxEntries) break;
         if (!visible.has(path)) {
@@ -86,25 +123,14 @@ export function createPortraitCache(changed: () => void) {
           entry.destroy(true);
         }
       }
-      const { signal } = controller;
-      for (const path of visible) {
-        if (pending.size >= maxRequests) break;
-        if (entries.has(path) || pending.has(path)) continue;
-        pending.add(path);
-        const request = new AbortController();
-        const cancel = () => request.abort();
-        const timer = setTimeout(cancel, timeoutMs);
-        signal.addEventListener('abort', cancel, { once: true });
-        void thumbnail(loader, path, request.signal).catch(() => null).then(texture => {
-          clearTimeout(timer);
-          signal.removeEventListener('abort', cancel);
-          if (signal.aborted) { texture?.destroy(true); return; }
-          pending.delete(path);
-          if (texture) entries.set(path, texture);
-          else failed.add(path);
-          changed();
-        });
+      // Abort offscreen downloads immediately so freed slots go to portraits
+      // currently on screen instead of stale ones from before a fast pan.
+      for (const [path, request] of [...pending]) {
+        if (visible.has(path)) continue;
+        if (pending.get(path) === request) pending.delete(path);
+        request.abort(offscreenAbort);
       }
+      pump();
     },
   };
 }

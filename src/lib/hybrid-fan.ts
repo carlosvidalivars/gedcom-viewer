@@ -8,6 +8,7 @@ import type { Bounds, Point } from './tree-routing';
 import type { Layout, TreeNode } from './types';
 
 const lineColor = 0x53756b;
+const pathLineColor = 0xc27b26;
 const mutedColor = 0x48615a;
 const fontFamily = ['Manrope Variable', 'system-ui', 'sans-serif'];
 const atlasText = /^[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}\p{Mark}\p{Number}\p{Punctuation}\p{Symbol}\s]+$/u;
@@ -31,6 +32,7 @@ export type HybridFan = {
   outerRadius: number;
   rings: FanWedge[][];
   byKey: Map<string, FanWedge>;
+  byKeyAll: Map<string, FanWedge[]>;
   bounds: Bounds;
 };
 
@@ -163,6 +165,7 @@ export function buildHybridLayout(layout: Layout): { fan?: HybridFan; lowerLayou
   const cy = stemBottomY - 22;
   const rings = new Map<number, FanWedge[]>();
   const byKey = new Map<string, FanWedge>();
+  const byKeyAll = new Map<string, FanWedge[]>();
 
   for (const raw of rawWedges) {
     const rInner = ringInner.get(raw.level) ?? innerRadius;
@@ -185,7 +188,11 @@ export function buildHybridLayout(layout: Layout): { fan?: HybridFan; lowerLayou
     const ring = rings.get(raw.level) ?? [];
     ring.push(wedge);
     rings.set(raw.level, ring);
-    byKey.set(raw.node.key, wedge);
+    const occurrences = byKeyAll.get(raw.node.key);
+    if (occurrences) occurrences.push(wedge);
+    else byKeyAll.set(raw.node.key, [wedge]);
+    const closest = byKey.get(raw.node.key);
+    if (!closest || wedge.level < closest.level) byKey.set(raw.node.key, wedge);
   }
 
   const fan: HybridFan = {
@@ -196,6 +203,7 @@ export function buildHybridLayout(layout: Layout): { fan?: HybridFan; lowerLayou
     outerRadius: radius,
     rings: [...rings.values()].sort((a, b) => a[0].level - b[0].level),
     byKey,
+    byKeyAll,
     bounds: {
       left: cx - radius - 8,
       right: cx + radius + 8,
@@ -423,22 +431,39 @@ export function createFanView(fan: HybridFan, focusKey: string) {
 
   let previousWidth = 0;
   let previousSelection: string | undefined;
-  function update(bounds: Bounds, selected: string, level: ZoomLevel, width: number, scale: number, exporting: boolean) {
+  let previousPathKeys: Set<string> | undefined;
+  function update(bounds: Bounds, selected: string, level: ZoomLevel, width: number, scale: number, exporting: boolean,
+    pathKeys?: Set<string>) {
     if (width !== previousWidth) drawBands(shapes, fan, width);
-    if (width !== previousWidth || selected !== previousSelection) {
+    if (width !== previousWidth || selected !== previousSelection || pathKeys !== previousPathKeys) {
       highlight.clear();
-      const active = fan.byKey.get(selected);
-      const stemHighlighted = selected === focusKey || active;
+      const activeWedges = fan.byKeyAll.get(selected) ?? [];
+      const stemHighlighted = selected === focusKey || activeWedges.length > 0;
       const stemColor = stemHighlighted ? accent : lineColor;
       const stemTopY = fan.cy - fan.innerRadius;
       highlight.moveTo(fan.cx, fan.stemBottomY).lineTo(fan.cx, stemTopY)
         .stroke({ width: stemHighlighted ? 3.7 : 2.6, color: stemColor, alpha: 0.9 });
       highlight.circle(fan.cx, stemTopY, 3).fill(stemColor);
-      if (active) {
+      if (pathKeys && pathKeys.size >= 2) {
+        for (const key of pathKeys) {
+          if (key === selected) continue;
+          const wedges = fan.byKeyAll.get(key);
+          if (!wedges) continue;
+          for (const wedge of wedges) {
+            traceWedge(highlight, fan.cx, fan.cy, wedge);
+            highlight.fill({ color: pathLineColor, alpha: 0.14 })
+              .stroke({ width: Math.max(2.4, width * 1.35), color: pathLineColor, alpha: 0.95 });
+          }
+        }
+      }
+      // Pedigree collapse repeats an ancestor in several branches: highlight
+      // every occurrence, not only the closest wedge in the lookup map.
+      for (const active of activeWedges) {
         traceWedge(highlight, fan.cx, fan.cy, active);
         highlight.stroke({ width: Math.max(3, width * 1.8), color: accent });
       }
       previousSelection = selected;
+      previousPathKeys = pathKeys;
       previousWidth = width;
     }
 
@@ -470,12 +495,16 @@ export function createFanView(fan: HybridFan, focusKey: string) {
   return { container, update };
 }
 
-export function hitHybridFan(fan: HybridFan, worldX: number, worldY: number): TreeNode | undefined {
+export function hitHybridFanWedge(fan: HybridFan, worldX: number, worldY: number): FanWedge | undefined {
   const dx = worldX - fan.cx;
   const dy = worldY - fan.cy;
   if (dy > 0) return undefined;
   const r = Math.hypot(dx, dy);
   if (r < fan.innerRadius || r > fan.outerRadius) return undefined;
   const angle = Math.atan2(dy, dx);
-  return sectorAt(fan.rings, r, angle > 0 ? -Math.PI : angle)?.node;
+  return sectorAt(fan.rings, r, angle > 0 ? -Math.PI : angle);
+}
+
+export function hitHybridFan(fan: HybridFan, worldX: number, worldY: number): TreeNode | undefined {
+  return hitHybridFanWedge(fan, worldX, worldY)?.node;
 }

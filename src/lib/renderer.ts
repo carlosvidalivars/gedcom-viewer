@@ -8,9 +8,9 @@ import { displayName, life } from './format';
 import { fitName, overviewFont, paintName, type NameLayout } from './name-layout';
 import { compactViewport } from './mobile';
 import { generationLabel, preferReadableMobileScale, smartDoubleTapTarget } from './mobile-tree';
-import { eventSummaryScale, zoomLevel, zoomPresets, type ZoomLevel } from './zoom';
-import { buildHybridLayout, createFanView, hitHybridFan } from './hybrid-fan';
-import type { HybridFan } from './hybrid-fan';
+import { eventSummaryScale, zoomLevel, zoomLevelWithHysteresis, zoomPresets, type ZoomLevel } from './zoom';
+import { buildHybridLayout, createFanView, hitHybridFanWedge } from './hybrid-fan';
+import type { FanWedge, HybridFan } from './hybrid-fan';
 import type { PortraitSource } from './photo-source';
 import { bridgeHalfHeight, routeUnions } from './tree-routing';
 import type { Bounds, Connector, MarriageLabel, Point } from './tree-routing';
@@ -33,7 +33,10 @@ type FocusFrame = { scene: FocusTransition; mix: number; enterAlpha: number; exi
 type LinkGraphics = {
   container: Container; foliage: Graphics; edges: Graphics; pathEdges: Graphics; active: Graphics; marks: Graphics; captions: Container;
   labels: Map<MarriageLabel, { view: Container; color: number; compact: boolean }>;
+  baseSegments?: Connector[]; baseBounds?: Bounds; baseScale?: number; baseFoliage?: boolean;
+  baseGeneration: number; overlaySelected?: string; overlayPathKeys?: Set<string>; overlayGeneration: number;
 };
+type HitResult = { node: TreeNode; direction?: Direction; wedge?: FanWedge };
 
 function clamp(value: number, min: number, max: number) { return Math.min(max, Math.max(min, value)); }
 function inside(bounds: Bounds, x: number, y: number, pad = 0) {
@@ -46,7 +49,7 @@ function intersects(a: Bounds, b: Bounds) {
 // Card outlines are drawn in world units, so their screen thickness shrinks
 // with the camera. Quantize the boosted width to a few steps: it stays just
 // under one screen pixel when zooming out without rebuilding cards per frame.
-const outlineSteps = [cardOutlineBaseWidth, 2, 3, 4, 6, 8, 12, 16, 24, 32];
+const outlineSteps = [0.45, 0.65, 0.85, cardOutlineBaseWidth, 2, 3, 4, 6, 8, 12, 16, 24, 32];
 function cardOutlineWidth(scale: number) {
   const target = 0.8 / Math.max(scale, 0.00001);
   for (const step of outlineSteps) if (step >= target) return step;
@@ -142,7 +145,55 @@ function linkGraphics(): LinkGraphics {
   const marks = new Graphics();
   const captions = new Container();
   const container = new Container({ children: [foliage, edges, pathEdges, active, marks, captions] });
-  return { container, foliage, edges, pathEdges, active, marks, captions, labels: new Map() };
+  return {
+    container, foliage, edges, pathEdges, active, marks, captions, labels: new Map(),
+    baseGeneration: 0, overlayGeneration: -1,
+  };
+}
+
+const linkBandHeight = 512;
+type SegmentIndex = { segments: Connector[]; bands: Map<number, Connector[]>; order: Map<Connector, number> };
+const segmentIndexes = new WeakMap<Connector[], SegmentIndex>();
+
+function indexSegments(segments: Connector[]): SegmentIndex {
+  let index = segmentIndexes.get(segments);
+  if (index) return index;
+  const bands = new Map<number, Connector[]>();
+  const order = new Map<Connector, number>();
+  for (const [i, segment] of segments.entries()) {
+    order.set(segment, i);
+    const label = segment.marriageLabel;
+    const top = label ? Math.min(segment.bounds.top, label.top) : segment.bounds.top;
+    const bottom = label ? Math.max(segment.bounds.bottom, label.bottom) : segment.bounds.bottom;
+    const first = Math.floor(top / linkBandHeight);
+    const last = Math.floor(bottom / linkBandHeight);
+    for (let band = first; band <= last; band++) {
+      const list = bands.get(band);
+      if (list) list.push(segment);
+      else bands.set(band, [segment]);
+    }
+  }
+  index = { segments, bands, order };
+  segmentIndexes.set(segments, index);
+  return index;
+}
+
+function segmentsInView(index: SegmentIndex, bounds: Bounds) {
+  const first = Math.floor(bounds.top / linkBandHeight);
+  const last = Math.floor(bounds.bottom / linkBandHeight);
+  const seen = new Set<Connector>();
+  const result: Connector[] = [];
+  for (let band = first; band <= last; band++) {
+    const list = index.bands.get(band);
+    if (!list) continue;
+    for (const segment of list) {
+      if (seen.has(segment)) continue;
+      seen.add(segment);
+      result.push(segment);
+    }
+  }
+  if (result.length > 1) result.sort((a, b) => (index.order.get(a) ?? 0) - (index.order.get(b) ?? 0));
+  return result;
 }
 
 function segmentOnPath(segment: Connector, pathKeys: Set<string>) {
@@ -155,67 +206,103 @@ function segmentOnPath(segment: Connector, pathKeys: Set<string>) {
 }
 
 function drawLinks(segments: Connector[], bounds: Bounds, selected: string, pathKeys: Set<string>,
-  { foliage, edges, pathEdges, active, marks, captions, labels }: LinkGraphics, showFoliage: boolean, scale: number) {
-  foliage.clear();
-  edges.clear();
-  pathEdges.clear();
-  active.clear();
-  marks.clear();
-  const visible = new Set<MarriageLabel>();
+  graphics: LinkGraphics, showFoliage: boolean, scale: number) {
+  const { foliage, edges, pathEdges, active, marks, captions, labels } = graphics;
+  const index = indexSegments(segments);
+  const baseChanged = graphics.baseSegments !== segments || !graphics.baseBounds ||
+    graphics.baseBounds.left !== bounds.left || graphics.baseBounds.right !== bounds.right ||
+    graphics.baseBounds.top !== bounds.top || graphics.baseBounds.bottom !== bounds.bottom ||
+    graphics.baseScale !== scale || graphics.baseFoliage !== showFoliage;
+  const overlayChanged = baseChanged || graphics.overlaySelected !== selected ||
+    graphics.overlayPathKeys !== pathKeys || graphics.overlayGeneration !== graphics.baseGeneration;
+  if (!baseChanged && !overlayChanged) return;
+  const candidates = segmentsInView(index, bounds);
   const compact = scale < 0.50;
-  let hasPathEdges = false;
-  for (const segment of segments) {
-    const inView = intersects(segment.bounds, bounds);
-    const labelInView = Boolean(segment.marriageLabel && intersects(bounds, segment.marriageLabel));
-    if (!inView && !labelInView) continue;
-    const highlighted = selected !== '' && segment.memberSet.has(selected);
-    const onPath = !highlighted && segmentOnPath(segment, pathKeys);
-    if (inView) {
-      const target = highlighted ? active : onPath ? pathEdges : edges;
-      if (onPath) hasPathEdges = true;
+
+  // Static base geometry: edges and foliage no longer depend on selection or
+  // kinship highlighting, so selecting a person does not rebuild them.
+  if (baseChanged) {
+    graphics.baseSegments = segments;
+    graphics.baseBounds = { ...bounds };
+    graphics.baseScale = scale;
+    graphics.baseFoliage = showFoliage;
+    graphics.baseGeneration++;
+    foliage.clear();
+    edges.clear();
+    for (const segment of candidates) {
+      if (!intersects(segment.bounds, bounds)) continue;
       for (const path of segment.paths) {
         for (let i = 1; i < path.length; i++) {
           const a = path[i - 1];
           const b = path[i];
-          drawVisibleLine(target, a, b, bounds);
-          if (showFoliage) drawSprigs(foliage, a, b, bounds, highlighted || onPath);
+          drawVisibleLine(edges, a, b, bounds);
+          if (showFoliage) drawSprigs(foliage, a, b, bounds, false);
         }
       }
       for (const path of segment.dashedPaths) {
-        for (let i = 1; i < path.length; i++) drawVisibleLine(target, path[i - 1], path[i], bounds, true);
+        for (let i = 1; i < path.length; i++) drawVisibleLine(edges, path[i - 1], path[i], bounds, true);
       }
     }
-    const color = highlighted ? accent : onPath ? pathLineColor : lineColor;
-    if (labelInView && segment.marriageLabel) {
-      const marriageLabel = segment.marriageLabel;
-      visible.add(marriageLabel);
-      const current = labels.get(marriageLabel);
-      if (current?.color !== color || current.compact !== compact) {
-        current?.view.destroy({ children: true });
-        const view = drawMarriageCaption(marriageLabel, color, compact);
-        captions.addChild(view);
-        labels.set(marriageLabel, { view, color, compact });
-      }
-    }
-    if (inView && segment.bridge) {
-      const { bridge } = segment;
-      const palette = generationColors(bridge.generation);
-      marks.roundRect(bridge.left - 1, bridge.y - bridgeHalfHeight, bridge.right - bridge.left + 2,
-        2 * bridgeHalfHeight, 3).fill(palette.fill).stroke({ width: highlighted || onPath ? 2 : 1.5, color });
-    }
-    if (inView && inside(bounds, segment.junction.x, segment.junction.y, 18)) {
-      if (segment.married) {
-        if (!segment.marriageLabel) drawMarriageMark(marks, segment.junction.x, segment.junction.y, color, segment.joined);
-      } else marks.circle(segment.junction.x, segment.junction.y, 2.5).fill(color);
-    }
+    edges.stroke({ width: Math.max(2.6, 1 / scale), color: lineColor, alpha: 0.86 });
   }
-  edges.stroke({ width: Math.max(2.6, 1 / scale), color: lineColor, alpha: 0.86 });
-  if (hasPathEdges) pathEdges.stroke({ width: Math.max(3.6, 1.55 / scale), color: pathLineColor, alpha: 0.96 });
-  active.stroke({ width: Math.max(3.7, 1.65 / scale), color: accent, alpha: 0.95 });
-  for (const [label, { view }] of labels) {
-    if (visible.has(label)) continue;
-    view.destroy({ children: true });
-    labels.delete(label);
+
+  // Dynamic overlay: highlighted connectors, path edges, marks and captions.
+  if (overlayChanged) {
+    graphics.overlaySelected = selected;
+    graphics.overlayPathKeys = pathKeys;
+    graphics.overlayGeneration = graphics.baseGeneration;
+    pathEdges.clear();
+    active.clear();
+    marks.clear();
+    const visible = new Set<MarriageLabel>();
+    let hasPathEdges = false;
+    for (const segment of candidates) {
+      const inView = intersects(segment.bounds, bounds);
+      const labelInView = Boolean(segment.marriageLabel && intersects(bounds, segment.marriageLabel));
+      if (!inView && !labelInView) continue;
+      const highlighted = selected !== '' && segment.memberSet.has(selected);
+      const onPath = !highlighted && segmentOnPath(segment, pathKeys);
+      if (inView && (highlighted || onPath)) {
+        const target = highlighted ? active : pathEdges;
+        if (onPath) hasPathEdges = true;
+        for (const path of segment.paths) {
+          for (let i = 1; i < path.length; i++) drawVisibleLine(target, path[i - 1], path[i], bounds);
+        }
+        for (const path of segment.dashedPaths) {
+          for (let i = 1; i < path.length; i++) drawVisibleLine(target, path[i - 1], path[i], bounds, true);
+        }
+      }
+      const color = highlighted ? accent : onPath ? pathLineColor : lineColor;
+      if (labelInView && segment.marriageLabel) {
+        const marriageLabel = segment.marriageLabel;
+        visible.add(marriageLabel);
+        const current = labels.get(marriageLabel);
+        if (current?.color !== color || current.compact !== compact) {
+          current?.view.destroy({ children: true });
+          const view = drawMarriageCaption(marriageLabel, color, compact);
+          captions.addChild(view);
+          labels.set(marriageLabel, { view, color, compact });
+        }
+      }
+      if (inView && segment.bridge) {
+        const { bridge } = segment;
+        const palette = generationColors(bridge.generation);
+        marks.roundRect(bridge.left - 1, bridge.y - bridgeHalfHeight, bridge.right - bridge.left + 2,
+          2 * bridgeHalfHeight, 3).fill(palette.fill).stroke({ width: highlighted || onPath ? 2 : 1.5, color });
+      }
+      if (inView && inside(bounds, segment.junction.x, segment.junction.y, 18)) {
+        if (segment.married) {
+          if (!segment.marriageLabel) drawMarriageMark(marks, segment.junction.x, segment.junction.y, color, segment.joined);
+        } else marks.circle(segment.junction.x, segment.junction.y, 2.5).fill(color);
+      }
+    }
+    if (hasPathEdges) pathEdges.stroke({ width: Math.max(3.6, 1.55 / scale), color: pathLineColor, alpha: 0.96 });
+    active.stroke({ width: Math.max(3.7, 1.65 / scale), color: accent, alpha: 0.95 });
+    for (const [label, { view }] of labels) {
+      if (visible.has(label)) continue;
+      view.destroy({ children: true });
+      labels.delete(label);
+    }
   }
 }
 
@@ -225,13 +312,16 @@ function drawOverviewLinks(context: CanvasRenderingContext2D, segments: Connecto
   context.globalAlpha = alpha;
   context.strokeStyle = cssColor(lineColor);
   context.lineWidth = scale < 0.02 ? 0.6 : 1;
+  const visible: Connector[] = [];
+  for (const segment of segmentsInView(indexSegments(segments), bounds)) {
+    if (intersects(bounds, segment.bounds)) visible.push(segment);
+  }
   for (const dashed of [false, true]) {
     context.save();
     if (dashed) context.setLineDash([Math.max(1.5, 6.5 * scale), Math.max(1, 4.5 * scale)]);
     context.beginPath();
     let any = false;
-    for (const segment of segments) {
-      if (!intersects(bounds, segment.bounds)) continue;
+    for (const segment of visible) {
       const list = dashed ? segment.dashedPaths : segment.paths;
       for (const path of list) {
         any = true;
@@ -244,8 +334,7 @@ function drawOverviewLinks(context: CanvasRenderingContext2D, segments: Connecto
     if (any) context.stroke();
     context.restore();
   }
-  for (const { bridge, bounds: segmentBounds, married, joined, junction } of segments) {
-    if (!intersects(bounds, segmentBounds)) continue;
+  for (const { bridge, married, joined, junction } of visible) {
     if (bridge) {
       context.fillStyle = cssColor(generationColors(bridge.generation).border);
       const bandHeight = Math.max(1, 5 * scale);
@@ -276,7 +365,7 @@ export async function createRenderer(host: HTMLElement, actions: {
   emptyTap?: () => void;
 }) {
   const application = new Application();
-  const resolution = Math.min(window.devicePixelRatio, 2);
+  const resolution = Math.min(window.devicePixelRatio || 1, matchMedia(compactViewport).matches ? 2 : 2.5);
   await Promise.all([
     application.init({ preference: ['webgl', 'canvas'], backgroundAlpha: 0, antialias: true,
       // Pointer handling and spatial hit testing are implemented on the canvas below.
@@ -352,6 +441,7 @@ export async function createRenderer(host: HTMLElement, actions: {
   let pathSig = '';
   let collapsed: Branches = {};
   let camera: Camera = { x: 0, y: 0, scale: 1 };
+  let currentLevel: ZoomLevel = zoomLevel(camera.scale);
   let width = 1;
   let height = 1;
   let requested = 0;
@@ -437,7 +527,8 @@ export async function createRenderer(host: HTMLElement, actions: {
     else transition = undefined;
     world.position.set(camera.x, camera.y);
     world.scale.set(camera.scale);
-    const level = zoomLevel(camera.scale);
+    const level = zoomLevelWithHysteresis(camera.scale, currentLevel);
+    currentLevel = level;
     if (camera.scale !== reportedScale) {
       reportedScale = camera.scale;
       const percent = camera.scale * 100;
@@ -455,7 +546,7 @@ export async function createRenderer(host: HTMLElement, actions: {
         fanView = createFanView(fan, focusKey);
         fanLayer.addChild(fanView.container);
       }
-      if (fanView.update(fanBounds, selected, level, cardOutlineWidth(camera.scale), camera.scale, exporting)) schedule();
+      if (fanView.update(fanBounds, selected, level, cardOutlineWidth(camera.scale), camera.scale, exporting, pathKeys)) schedule();
     }
     const batched = level === 'names';
     overview.visible = batched;
@@ -563,13 +654,13 @@ export async function createRenderer(host: HTMLElement, actions: {
   }
 
   // This label stays in screen coordinates even when a whole branch fits under the pointer.
-  function updatePreview(resolvedHit?: TreeNode) {
-    const level = zoomLevel(camera.scale);
-    const allowPreview = level === 'names' || level === 'years';
-    const node = allowPreview
-      ? (resolvedHit !== undefined ? resolvedHit : (hoverPoint ? hit(hoverPoint)?.node : undefined))
+  function updatePreview(resolvedHit?: HitResult) {
+    const allowPreview = currentLevel === 'names' || currentLevel === 'years';
+    const found = allowPreview
+      ? (resolvedHit !== undefined ? resolvedHit : (hoverPoint ? hit(hoverPoint) : undefined))
       : undefined;
-    const anchor = node && (fan?.byKey.get(node.key)?.centroid ?? node);
+    const node = found?.node;
+    const anchor = node && (found?.wedge?.centroid ?? fan?.byKey.get(node.key)?.centroid ?? node);
     if (!node || !anchor || !inside(viewport(), anchor.x, anchor.y)) {
       preview.hidden = true;
       return;
@@ -733,7 +824,7 @@ export async function createRenderer(host: HTMLElement, actions: {
     return { x: event.clientX - bounds.left, y: event.clientY - bounds.top };
   };
 
-  function hit(p: Point, touch = false) {
+  function hit(p: Point, touch = false): HitResult | undefined {
     const x = (p.x - camera.x) / camera.scale;
     const y = (p.y - camera.y) / camera.scale;
     const branchHitX = touch ? Math.max(18, 24 / camera.scale) : 10;
@@ -742,7 +833,7 @@ export async function createRenderer(host: HTMLElement, actions: {
     const pad = touch ? Math.max(cardW / 2, branchHitX) : cardW / 2;
     const bounds = { left: x - (pad - cardW / 2), right: x + (pad - cardW / 2),
       top: y - branchPadOut, bottom: y + branchPadOut };
-    let result: { node: TreeNode; direction?: Direction } | undefined;
+    let result: HitResult | undefined;
     visitFrame(bounds, focusFrame(performance.now()), (node, point, alpha) => {
       if (alpha < 0.2) return;
       const dy = y - point.y;
@@ -756,8 +847,8 @@ export async function createRenderer(host: HTMLElement, actions: {
       if (!result && dx <= cardW / 2 && absDy <= cardH / 2) result = { node };
     }, false);
     if (!result && fan) {
-      const wedgeNode = hitHybridFan(fan, x, y);
-      if (wedgeNode) result = { node: wedgeNode };
+      const wedge = hitHybridFanWedge(fan, x, y);
+      if (wedge) result = { node: wedge.node, wedge };
     }
     return result;
   }
@@ -781,7 +872,7 @@ export async function createRenderer(host: HTMLElement, actions: {
       const found = next && hit(next);
       if (next) canvas.style.cursor = found ? 'pointer' : 'grab';
       hoverPoint = mouse ? next : undefined;
-      updatePreview(mouse ? found?.node : undefined);
+      updatePreview(mouse ? found : undefined);
     },
     doubleTap(next) {
       const found = hit(next, true);
@@ -915,6 +1006,11 @@ export async function createRenderer(host: HTMLElement, actions: {
     for (const node of nodes) {
       if (pathIds.has(node.id)) pathKeys.add(node.key);
     }
+    if (fan) {
+      for (const [key, wedge] of fan.byKey) {
+        if (pathIds.has(wedge.node.id)) pathKeys.add(key);
+      }
+    }
   }
 
   function applyScene(layout: Layout, view: 'fit' | 'focus' | 'keep' = 'fit', anchorKey = selected) {
@@ -948,6 +1044,7 @@ export async function createRenderer(host: HTMLElement, actions: {
     selectedNode = nodeByKey.get(selected) ?? fan?.byKey.get(selected)?.node;
     focusKey = nodes[0]?.key ?? '';
     segments = routed.connectors;
+    indexSegments(segments);
     for (const { container } of views.values()) container.destroy({ children: true });
     views.clear();
     hoverPoint = undefined;

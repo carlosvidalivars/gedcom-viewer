@@ -207,19 +207,25 @@ function occupiedRows(nodes: TreeNode[], routes: Route[], cardWidth: number) {
 }
 
 function findRiserX(rows: Map<number, Span[]>, columns: Map<number, Column[]>,
-  fromRow: number, toRow: number, fromX: number, targetSpan: Span) {
+  fromRow: number, toRow: number, fromX: number, targetSpan: Span,
+  blockedCache: Map<string, Span[]>) {
   const targetX = Math.max(targetSpan.left, Math.min(targetSpan.right, fromX));
   const lo = Math.min(fromX, targetX);
   const hi = Math.max(fromX, targetX);
 
   function pick(pad: number) {
-    const blocked: Span[] = [];
-    for (let g = toRow; g <= fromRow; g++) {
-      for (const { left, right } of rows.get(g) ?? []) {
-        blocked.push({ left: left - pad, right: right + pad });
+    const cacheKey = `${toRow}:${fromRow}:${pad}`;
+    let merged = blockedCache.get(cacheKey);
+    if (!merged) {
+      const blocked: Span[] = [];
+      for (let g = toRow; g <= fromRow; g++) {
+        for (const { left, right } of rows.get(g) ?? []) {
+          blocked.push({ left: left - pad, right: right + pad });
+        }
       }
+      merged = mergeSpans(blocked);
+      blockedCache.set(cacheKey, merged);
     }
-    const merged = mergeSpans(blocked);
     const gaps: Span[] = [];
     if (!merged.length) {
       gaps.push({ left: -Infinity, right: Infinity });
@@ -445,6 +451,7 @@ export function routeUnions(layout: Layout, cardWidth: number, cardHeight: numbe
   const { positions: trunks, columns } = spaceTrunks(routes, cardWidth);
 
   const occupied = occupiedRows(layout.nodes, routes, cardWidth);
+  const blockedCache = new Map<string, Span[]>();
 
   const corridors = new Map<number, Corridor>();
   function corridorAt(row: number) {
@@ -467,7 +474,8 @@ export function routeUnions(layout: Layout, cardWidth: number, cardHeight: numbe
       for (const adult of adults) {
         let dropX = adult.x;
         if (adult.node.generation < row && !isClearX(occupied, adult.x, adult.node.generation + 1, row)) {
-          dropX = findRiserX(occupied, columns, row, adult.node.generation + 1, adult.x, { left: x, right: x });
+          dropX = findRiserX(occupied, columns, row, adult.node.generation + 1, adult.x,
+            { left: x, right: x }, blockedCache);
           const jog: Bus = {
             left: Math.min(adult.x, dropX), right: Math.max(adult.x, dropX),
             row: adult.node.generation, lane: 0, origin: dropX, attachments: [adult.x],
@@ -505,7 +513,7 @@ export function routeUnions(layout: Layout, cardWidth: number, cardHeight: numbe
         // A link can skip rows in either direction when relatives are reached
         // at different depths. Turn in the parent corridor before crossing them.
         const riserX = findRiserX(occupied, columns,
-          Math.max(row, childRow), Math.min(row, childRow) + 1, x, portSpan);
+          Math.max(row, childRow), Math.min(row, childRow) + 1, x, portSpan, blockedCache);
         const bus: ChildBus = {
           left: Math.min(portSpan.left, riserX), right: Math.max(portSpan.right, riserX),
           row: childRow, lane: 0, ports, origin: riserX, attachments: ports.map(port => port.x), riserX,
