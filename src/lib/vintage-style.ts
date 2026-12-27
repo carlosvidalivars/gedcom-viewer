@@ -116,62 +116,65 @@ export function vintageStyle(): StyleSpecification {
     { id: 'roads', classes: ['secondary', 'tertiary'], min: 9, width: 4, color: '#efe0b9' },
     { id: 'highways', classes: ['motorway', 'trunk', 'primary'], min: 5, width: 5, color: '#dfbd91' },
   ];
+  const roadFilter = (road: (typeof roads)[number]): ExpressionSpecification => [
+    'all',
+    ['==', ['geometry-type'], 'LineString'],
+    ['match', ['get', 'class'], road.classes, true, false],
+  ];
+  // Draw every casing first, then every fill, so a wider casing from a higher
+  // class never cuts across the fill of a lower class at an intersection.
   for (const road of roads) {
-    const filter: ExpressionSpecification = [
-      'all',
-      ['==', ['geometry-type'], 'LineString'],
-      ['match', ['get', 'class'], road.classes, true, false],
-    ];
-    layers.push(
-      {
-        id: `${road.id}-edge`,
-        type: 'line',
-        source: 'earth',
-        'source-layer': 'transportation',
-        minzoom: road.min,
-        filter,
-        layout: { 'line-cap': 'round', 'line-join': 'round' },
-        paint: {
-          'line-color': '#a9906d',
-          'line-opacity': 0.65,
-          'line-width': [
-            'interpolate',
-            ['exponential', 1.35],
-            ['zoom'],
-            road.min,
-            0.6,
-            16,
-            road.width + 1.2,
-            20,
-            road.width * 4 + 1.2,
-          ],
-        },
+    layers.push({
+      id: `${road.id}-edge`,
+      type: 'line',
+      source: 'earth',
+      'source-layer': 'transportation',
+      minzoom: road.min,
+      filter: roadFilter(road),
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': '#a9906d',
+        'line-opacity': 0.65,
+        ...(road.id === 'paths' ? { 'line-dasharray': [2, 3] } : {}),
+        'line-width': [
+          'interpolate',
+          ['exponential', 1.35],
+          ['zoom'],
+          road.min,
+          0.6,
+          16,
+          road.width + 1.2,
+          20,
+          road.width * 4 + 1.2,
+        ],
       },
-      {
-        id: road.id,
-        type: 'line',
-        source: 'earth',
-        'source-layer': 'transportation',
-        minzoom: road.min,
-        filter,
-        layout: { 'line-cap': 'round', 'line-join': 'round' },
-        paint: {
-          'line-color': road.color,
-          'line-width': [
-            'interpolate',
-            ['exponential', 1.35],
-            ['zoom'],
-            road.min,
-            0.25,
-            16,
-            road.width,
-            20,
-            road.width * 4,
-          ],
-          ...(road.id === 'paths' ? { 'line-dasharray': [2, 3] } : {}),
-        },
+    });
+  }
+  for (const road of roads) {
+    layers.push({
+      id: road.id,
+      type: 'line',
+      source: 'earth',
+      'source-layer': 'transportation',
+      minzoom: road.min,
+      filter: roadFilter(road),
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': road.color,
+        'line-width': [
+          'interpolate',
+          ['exponential', 1.35],
+          ['zoom'],
+          road.min,
+          0.25,
+          16,
+          road.width,
+          20,
+          road.width * 4,
+        ],
+        ...(road.id === 'paths' ? { 'line-dasharray': [2, 3] } : {}),
       },
-    );
+    });
   }
   layers.push({
     id: 'railways',

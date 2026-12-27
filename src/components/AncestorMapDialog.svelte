@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import L from 'leaflet';
   import 'leaflet/dist/leaflet.css';
   import { groupMapLocations, MAP_CLUSTER_DISTANCE } from '../lib/map-clusters';
@@ -65,6 +65,7 @@
   let zoom = $state(5);
   let maxZoom = $state(19);
   let groupKey = $state<string | null>(null);
+  let selectedGroupHint = $state.raw<{ anchors: string[]; titles: string[] } | null>(null);
   let mapSource = $state<MapSource>('vintage');
   let mapStatus = $state<MapStatus>('ready');
   let background: ReturnType<typeof mapBackground> | undefined;
@@ -87,14 +88,19 @@
   let timelineYear = $state(0);
   let timelineRaf = 0;
   let timelineLastTick = 0;
+  let timelineLastRender = 0;
   let timelineFloatYear = 0;
-  let resolved = $state<Record<string, GeoPoint>>({});
+  const PLAYBACK_FRAME_MS = 66;
+  let resolved = $state.raw<Record<string, GeoPoint>>({});
   let unresolved = $state<string[]>([]);
   let geocoding = $state(false);
   let geocodingDone = $state(0);
   let geocodingTotal = $state(0);
   let geocodeError = $state('');
+  let geocodeRetry = $state(0);
   let activeClusterKey = $state<string | null>(null);
+  let failedPlaces = new Set<string>();
+  let forcedRetryPlaces = new Set<string>();
   let hasFitted = false;
 
   const filters: { value: Filter; label: string }[] = [
@@ -190,13 +196,16 @@
     let maxYear = -Infinity;
     const years: number[] = [];
     let undatedCount = 0;
-    for (const entry of allResolvedEntries) {
-      if (entry.year === null) {
+    // Timeline bounds depend only on dated ancestor events, not on geocoding
+    // progress, so the scrubber never jumps or closes while places resolve.
+    for (const { person, event } of filteredPairs) {
+      const year = resolveEntryYear(event.date, person.birth, person.death);
+      if (year === null) {
         undatedCount++;
       } else {
-        years.push(entry.year);
-        if (entry.year < minYear) minYear = entry.year;
-        if (entry.year > maxYear) maxYear = entry.year;
+        years.push(year);
+        if (year < minYear) minYear = year;
+        if (year > maxYear) maxYear = year;
       }
     }
     const available = years.length >= 2 && maxYear > minYear;
@@ -299,7 +308,15 @@
     });
   });
   type MapPinGroup = (typeof pins)[number];
-  const selectedGroup = $derived(groupKey ? pins.find(pin => pin.key === groupKey) : undefined);
+  const selectedGroup = $derived.by(() => {
+    if (!groupKey) return undefined;
+    const exact = pins.find(pin => pin.key === groupKey);
+    if (exact) return exact;
+    const hint = selectedGroupHint;
+    if (!hint) return undefined;
+    return pins.find(pin => pin.locations.some(location =>
+      hint.anchors.includes(location.key) || hint.titles.includes(location.title)));
+  });
   const listedLocations = $derived(selectedGroup?.locations ?? clusters);
   const visiblePeopleCount = $derived.by(() => {
     const ids = new Set<string>();
@@ -324,6 +341,7 @@
     timelineFloatYear = timelineYear;
     timelinePlaying = true;
     timelineLastTick = performance.now();
+    timelineLastRender = 0;
     const tickFrame = (now: number) => {
       if (!timelinePlaying || !timelineOpen || !timelineBounds.available) {
         timelineRaf = 0;
@@ -335,13 +353,17 @@
       // Aim for ~18s full sweep at 1x regardless of total century span.
       const yearsPerSec = Math.max(3.5, span / 18) * timelineSpeed;
       timelineFloatYear = Math.min(timelineBounds.maxYear, timelineFloatYear + dt * yearsPerSec);
-      const rounded = Math.round(timelineFloatYear);
-      if (rounded !== timelineYear) timelineYear = rounded;
       if (timelineFloatYear >= timelineBounds.maxYear) {
         timelineYear = timelineBounds.maxYear;
         timelinePlaying = false;
         timelineRaf = 0;
         return;
+      }
+      // Limit UI clustering and date filtering to ~15 fps even at 4x speed.
+      if (now - timelineLastRender >= PLAYBACK_FRAME_MS) {
+        const rounded = Math.round(timelineFloatYear);
+        if (rounded !== timelineYear) timelineYear = rounded;
+        timelineLastRender = now;
       }
       timelineRaf = requestAnimationFrame(tickFrame);
     };
@@ -381,7 +403,7 @@
     timelineSpeed = timelineSpeed === 1 ? 2 : timelineSpeed === 2 ? 4 : 1;
   }
 
-  // Clamp timeline year if bounds change due to filter change or geocoding updates.
+  // Clamp timeline year if the active filter changes the available bounds.
   $effect(() => {
     const bounds = timelineBounds;
     if (!bounds.available) {
@@ -397,25 +419,38 @@
     }
   });
 
-  // Geocode unique places for the loaded ancestor data
+  // Reset view state only when the ancestor dataset itself changes.
   $effect(() => {
     const currentData = data;
+    void currentData;
     stopPlayback();
     timelineOpen = false;
     resolved = {};
     unresolved = [];
+    failedPlaces.clear();
+    forcedRetryPlaces.clear();
     geocodeError = '';
     geocoding = false;
     geocodingDone = 0;
     geocodingTotal = 0;
     activeClusterKey = null;
+    groupKey = null;
+    selectedGroupHint = null;
     hasFitted = false;
+  });
+
+  // Geocode only places returned by pickEvents for the active filter.
+  $effect(() => {
+    const currentData = data;
+    const currentFilter = filter;
+    const retry = geocodeRetry;
+    void retry;
     if (!currentData) return;
 
     const uniquePlaces: string[] = [];
     const seen = new Set<string>();
     for (const person of currentData.people) {
-      for (const event of person.places) {
+      for (const event of pickEvents(person, currentFilter)) {
         if (event.lat !== undefined && event.lng !== undefined) continue;
         if (!seen.has(event.place)) {
           seen.add(event.place);
@@ -424,62 +459,126 @@
       }
     }
 
-    if (!uniquePlaces.length) return;
-
-    const initialResolved: Record<string, GeoPoint> = {};
-    const pending: string[] = [];
+    const currentResolved = untrack(() => resolved);
+    const initialResolved: Record<string, GeoPoint> = { ...currentResolved };
     const missing: string[] = [];
+    const pending: { place: string; force: boolean }[] = [];
     for (const place of uniquePlaces) {
       const cached = getCachedPlace(place);
       if (cached) {
         initialResolved[place] = cached;
-      } else if (cached === undefined) {
-        pending.push(place);
-      } else {
+      } else if (forcedRetryPlaces.has(place)) {
+        pending.push({ place, force: true });
+      } else if (cached === null || failedPlaces.has(place)) {
         missing.push(place);
+      } else {
+        pending.push({ place, force: false });
       }
     }
-    unresolved = missing;
     resolved = initialResolved;
+    unresolved = missing;
 
-    if (!pending.length) return;
+    if (!pending.length) {
+      geocoding = false;
+      geocodingDone = 0;
+      geocodingTotal = 0;
+      return;
+    }
 
     const controller = new AbortController();
     geocoding = true;
     geocodingTotal = pending.length;
     geocodingDone = 0;
 
+    let batch: Record<string, GeoPoint> = {};
+    let batchTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const flushResolved = () => {
+      if (batchTimer !== undefined) {
+        clearTimeout(batchTimer);
+        batchTimer = undefined;
+      }
+      const keys = Object.keys(batch);
+      if (!keys.length) return;
+      const toMerge = batch;
+      batch = {};
+      resolved = { ...untrack(() => resolved), ...toMerge };
+    };
+
+    const scheduleFlush = () => {
+      if (batchTimer !== undefined) return;
+      batchTimer = setTimeout(() => {
+        batchTimer = undefined;
+        flushResolved();
+      }, 200);
+    };
+
+    const addUnresolved = (places: string[]) => {
+      const current = untrack(() => unresolved);
+      const seenUnresolved = new Set(current);
+      const next = [...current];
+      for (const place of places) {
+        if (!seenUnresolved.has(place)) {
+          seenUnresolved.add(place);
+          next.push(place);
+        }
+      }
+      unresolved = next;
+    };
+
     void (async () => {
-      for (const place of pending) {
+      for (let i = 0; i < pending.length; i++) {
         if (controller.signal.aborted) return;
+        const { place, force } = pending[i];
         try {
-          const point = await geocodePlace(place, controller.signal);
+          const point = await geocodePlace(place, controller.signal, force);
           if (controller.signal.aborted) return;
+          forcedRetryPlaces.delete(place);
+          failedPlaces.delete(place);
           if (point) {
-            resolved = { ...resolved, [place]: point };
+            batch[place] = point;
+            scheduleFlush();
           } else {
-            unresolved = [...unresolved, place];
+            addUnresolved([place]);
           }
         } catch (reason) {
           if (controller.signal.aborted) return;
           geocodeError = reason instanceof Error
             ? reason.message
             : 'No se pudo consultar el servicio de geocodificación.';
-          unresolved = [...unresolved, place];
+          const remaining = pending.slice(i).map(item => item.place);
+          for (const pendingPlace of remaining) {
+            failedPlaces.add(pendingPlace);
+            forcedRetryPlaces.delete(pendingPlace);
+          }
+          addUnresolved(remaining);
           break;
         } finally {
-          if (!controller.signal.aborted) {
-            geocodingDone++;
-          }
+          if (!controller.signal.aborted) geocodingDone++;
         }
       }
       if (!controller.signal.aborted) {
+        flushResolved();
         geocoding = false;
       }
     })();
 
-    return () => { controller.abort(); };
+    return () => {
+      controller.abort();
+      if (batchTimer !== undefined) clearTimeout(batchTimer);
+    };
   });
+
+  function retryUnresolved() {
+    if (!unresolved.length && !geocodeError) return;
+    for (const place of unresolved) {
+      forcedRetryPlaces.add(place);
+      failedPlaces.delete(place);
+    }
+    geocodeError = '';
+    unresolved = [];
+    geocodeRetry++;
+  }
 
   // Initialize Leaflet map when dialog mounts
   onMount(() => {
@@ -527,7 +626,10 @@
     markerLayer = L.layerGroup().addTo(instance);
     L.control.scale({ imperial: false, maxWidth: 80 }).addTo(instance);
     instance.on('zoomend', () => {
-      if (zoom !== instance.getZoom()) groupKey = null;
+      if (zoom !== instance.getZoom()) {
+        groupKey = null;
+        selectedGroupHint = null;
+      }
       zoom = instance.getZoom();
     });
     map = instance;
@@ -536,9 +638,10 @@
       instance.invalidateSize();
     });
     resizeObserver.observe(mapHost);
-    requestAnimationFrame(() => instance.invalidateSize());
+    const resizeFrame = requestAnimationFrame(() => instance.invalidateSize());
 
     return () => {
+      cancelAnimationFrame(resizeFrame);
       stopPlayback();
       resizeObserver.disconnect();
       background?.destroy();
@@ -554,6 +657,7 @@
 
   function fitAll() {
     groupKey = null;
+    selectedGroupHint = null;
     const targetClusters = allClusters.length ? allClusters : clusters;
     if (!map || !targetClusters.length) return;
     if (targetClusters.length === 1) {
@@ -592,10 +696,18 @@
     map.flyTo(cluster, target, { duration: 0.45 });
   }
 
+  function rememberGroupHint(pin: MapPinGroup) {
+    selectedGroupHint = {
+      anchors: pin.locations.map(location => location.key),
+      titles: pin.locations.map(location => location.title),
+    };
+  }
+
   function openPin(pin: MapPinGroup) {
     if (!map) return;
     if (pin.locations.length === 1) {
       groupKey = null;
+      selectedGroupHint = null;
       void revealCluster(pin.locations[0].key);
       return;
     }
@@ -604,6 +716,7 @@
     if (map.getZoom() >= map.getMaxZoom()) {
       // The offline map in particular may stop zooming at regional scale.
       groupKey = pin.key;
+      rememberGroupHint(pin);
       dialog.querySelector('.cluster-list')?.scrollTo(0, 0);
       return;
     }
@@ -614,6 +727,7 @@
 
   type MigrationRoute = {
     key: string;
+    label: string;
     from: { person: AncestorLocation; lat: number; lng: number; place: string };
     to: { person: AncestorLocation; lat: number; lng: number; place: string };
     generation: number;
@@ -642,7 +756,16 @@
       const edgeKey = `${parentId}->${childId}`;
       if (seen.has(edgeKey)) continue;
       seen.add(edgeKey);
-      routes.push({ key: edgeKey, from, to, generation: from.person.generation });
+      const label = `${displayName(from.person)} (${from.place}) → ${displayName(to.person)} (${to.place})`;
+      // Include rounded endpoints and the tooltip label so timeline, filter or
+      // geocoding changes replace stale arcs instead of keeping old ones.
+      const key = [
+        edgeKey,
+        `${from.lat.toFixed(4)},${from.lng.toFixed(4)}`,
+        `${to.lat.toFixed(4)},${to.lng.toFixed(4)}`,
+        label,
+      ].join('|');
+      routes.push({ key, label, from, to, generation: from.person.generation });
     }
     return routes;
   }
@@ -655,12 +778,15 @@
   function curvedArc(a: [number, number], b: [number, number]): [number, number][] {
     const midLat = (a[0] + b[0]) / 2;
     const midLng = (a[1] + b[1]) / 2;
+    // Longitude degrees shrink with cos(latitude); correct the perpendicular
+    // direction so arcs keep a clean curvature at every latitude.
+    const cosLat = Math.max(0.25, Math.cos((midLat * Math.PI) / 180));
     const dLat = b[0] - a[0];
-    const dLng = b[1] - a[1];
+    const dLng = (b[1] - a[1]) * cosLat;
     const dist = Math.hypot(dLat, dLng);
     const bend = Math.min(dist * 0.18, 2.2);
     const ctrlLat = midLat + (-dLng / (dist || 1)) * bend;
-    const ctrlLng = midLng + (dLat / (dist || 1)) * bend;
+    const ctrlLng = midLng + ((dLat / (dist || 1)) * bend) / cosLat;
     const steps = 16;
     const pts: [number, number][] = [];
     for (let i = 0; i <= steps; i++) {
@@ -766,6 +892,36 @@
     }
   });
 
+  // Keep the selected group across timeline scrubbing when a pin still
+  // matches one of the same anchors or place names.
+  $effect(() => {
+    if (!groupKey) return;
+    if (pins.some(pin => pin.key === groupKey)) return;
+    const hint = selectedGroupHint;
+    if (!hint) {
+      groupKey = null;
+      return;
+    }
+    const match = pins.find(pin => pin.locations.some(location =>
+      hint.anchors.includes(location.key) || hint.titles.includes(location.title)));
+    if (match) {
+      groupKey = match.key;
+      rememberGroupHint(match);
+    } else {
+      groupKey = null;
+      selectedGroupHint = null;
+    }
+  });
+
+  // Drop a stale active cluster selection when scrubbing hides its place.
+  $effect(() => {
+    const active = activeClusterKey;
+    if (!active) return;
+    if (!clusters.some(cluster => cluster.key === active)) {
+      activeClusterKey = null;
+    }
+  });
+
   // Diff optional generational migration arcs cleanly during playback.
   $effect(() => {
     const enabled = showRoutes;
@@ -792,10 +948,7 @@
         opacity: 0.72,
         dashArray: route.generation > 3 ? '5 4' : undefined,
       })
-        .bindTooltip(
-          tooltipText(`${displayName(route.from.person)} (${route.from.place}) → ${displayName(route.to.person)} (${route.to.place})`),
-          { sticky: true },
-        )
+        .bindTooltip(tooltipText(route.label), { sticky: true })
         .addTo(routeLayer);
       routeLines.set(route.key, line);
     }
@@ -839,7 +992,7 @@
               type="button"
               class:active={filter === item.value}
               aria-pressed={filter === item.value}
-              onclick={() => { filter = item.value; groupKey = null; hasFitted = false; activeClusterKey = null; }}
+              onclick={() => { filter = item.value; groupKey = null; selectedGroupHint = null; hasFitted = false; activeClusterKey = null; }}
             >
               {item.label}
             </button>
@@ -1061,7 +1214,7 @@
         <div class="sidebar-summary">
           {#if selectedGroup}
             <span><strong>{listedLocations.length}</strong> lugares agrupados</span>
-            <button type="button" class="show-all" onclick={() => { groupKey = null; }}>Ver todos</button>
+            <button type="button" class="show-all" onclick={() => { groupKey = null; selectedGroupHint = null; }}>Ver todos</button>
           {:else}
             <span><strong>{clusters.length}</strong> {clusters.length === 1 ? 'lugar' : 'lugares'}</span>
           {/if}
@@ -1127,17 +1280,22 @@
       {/if}
 
       {#if unresolved.length > 0 || geocodeError}
-        <details class="unresolved-box">
+        <details class="unresolved-box" open={Boolean(geocodeError)}>
           <summary>
             <AlertCircle size={14} />
             {unresolved.length} {unresolved.length === 1 ? 'lugar sin localizar' : 'lugares sin localizar'}
           </summary>
           {#if geocodeError}<p class="inline-error">{geocodeError}</p>{/if}
-          <ul>
-            {#each unresolved as place (place)}
-              <li>{place}</li>
-            {/each}
-          </ul>
+          <button type="button" class="retry-geocode" onclick={retryUnresolved} disabled={geocoding}>
+            <RotateCcw size={13} /> Reintentar
+          </button>
+          {#if unresolved.length > 0}
+            <ul>
+              {#each unresolved as place (place)}
+                <li>{place}</li>
+              {/each}
+            </ul>
+          {/if}
         </details>
       {/if}
     </aside>
@@ -1330,6 +1488,16 @@
     font-weight: 800;
   }
   .map-canvas :global(.map-city) {
+    width: 0;
+    height: 0;
+    overflow: visible;
+    pointer-events: none;
+  }
+  .map-canvas :global(.map-city > span) {
+    position: absolute;
+    left: 0;
+    top: 0;
+    transform: translate(-50%, -50%);
     text-align: center;
     color: #4a3e2e;
     white-space: nowrap;
@@ -1615,6 +1783,21 @@
     padding-left: 18px;
     color: var(--muted);
   }
+  .retry-geocode {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    margin-top: 6px;
+    padding: 5px 9px;
+    border: 1px solid #c2ad85;
+    border-radius: 5px;
+    background: #fffaf0;
+    color: #644d2a;
+    font-size: 11.5px;
+    font-weight: 750;
+  }
+  .retry-geocode:hover:not(:disabled) { background: #f2e7d2; }
+  .retry-geocode:disabled { opacity: 0.6; cursor: default; }
 
   .map-canvas :global(.linaje-pin-wrapper) {
     display: grid;

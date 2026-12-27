@@ -31,6 +31,64 @@ test('una respuesta de la capital nunca sustituye a un pueblo desconocido', asyn
   assert.equal(getCachedPlace('Aspe, Alicante, España').label, 'Aspe');
 });
 
+test('persiste los lugares no encontrados con caducidad de 7 días y admite el formato anterior', async t => {
+  const store = new Map();
+  const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    writable: true,
+    value: {
+      getItem: key => (store.has(key) ? store.get(key) : null),
+      setItem: (key, value) => { store.set(key, String(value)); },
+      removeItem: key => { store.delete(key); },
+    },
+  });
+  t.after(() => {
+    if (originalStorage) Object.defineProperty(globalThis, 'localStorage', originalStorage);
+    else delete globalThis.localStorage;
+  });
+
+  let now = 1_700_000_000_000;
+  t.mock.method(Date, 'now', () => now);
+  const queries = [];
+  t.mock.method(globalThis, 'fetch', async url => {
+    queries.push(new URL(url).searchParams.get('q'));
+    return Response.json([]);
+  });
+
+  const storageKey = 'linaje:geocode:v3';
+  store.set(storageKey, JSON.stringify({
+    'aldea remota, francia': { lat: 45.1, lng: 1.2, label: 'Aldea remota, Francia' },
+  }));
+
+  const first = await import(`../src/lib/geocoding.ts?miss-first=${Math.random()}`);
+  assert.equal(first.getCachedPlace('Aldea Remota, Francia').lat, 45.1);
+
+  const place = 'Pueblo inexistente, Alicante, España';
+  assert.equal(first.getCachedPlace(place), undefined);
+  assert.equal(await first.geocodePlace(place), null);
+  assert.equal(queries.length, 1);
+  const stored = JSON.parse(store.get(storageKey));
+  const missKey = Object.keys(stored).find(key => key.includes('pueblo inexistente'));
+  assert.ok(missKey);
+  assert.equal(stored[missKey].missing, true);
+  assert.equal(stored[missKey].ts, now);
+  assert.equal(stored['aldea remota, francia'].lat, 45.1);
+  assert.equal(await first.geocodePlace(place), null);
+  assert.equal(queries.length, 1);
+
+  const fresh = await import(`../src/lib/geocoding.ts?miss-fresh=${Math.random()}`);
+  assert.equal(fresh.getCachedPlace(place), null);
+  assert.equal(await fresh.geocodePlace(place), null);
+  assert.equal(queries.length, 1);
+
+  now += 7 * 24 * 60 * 60 * 1000 + 1;
+  const expired = await import(`../src/lib/geocoding.ts?miss-expired=${Math.random()}`);
+  assert.equal(expired.getCachedPlace(place), undefined);
+  assert.equal(await expired.geocodePlace(place), null);
+  assert.equal(queries.length, 2);
+});
+
 test('el municipio incluido en la sede se conserva al quitar el tipo de establecimiento', () => {
   for (const [place, town] of [
     ['Registro Civil de Pinoso, Alicante, España', 'Pinoso, Alicante, España'],
