@@ -1989,3 +1989,65 @@ fn insights_caps_large_timeline_to_500_sorted_events() {
         first <= second
     }));
 }
+
+#[test]
+fn parses_gedcom7_crop_and_legacy_position_per_person_for_group_photos() {
+    let gedcom = "\
+0 HEAD
+1 CHAR UTF-8
+0 @M1@ OBJE
+1 FILE fotos/familia-1920.jpg
+2 TITL Foto familiar
+0 @I1@ INDI
+1 NAME Juan /Vidal/
+1 OBJE @M1@
+2 _PRIM Y
+2 CROP
+3 LEFT 120
+3 TOP 45
+3 WIDTH 210
+3 HEIGHT 220
+0 @I2@ INDI
+1 NAME Maria /Ivars/
+1 OBJE @M1@
+2 _PRIM Y
+2 _POSITION 0.55 0.12 0.85 0.52
+0 @I3@ INDI
+1 NAME Pedro /Vidal/
+1 OBJE
+2 FILE fotos/pedro.jpg
+2 _POSITION 40,20,240,260
+0 @F1@ FAM
+1 HUSB @I1@
+1 WIFE @I2@
+1 CHIL @I3@
+0 TRLR
+";
+    let tree = Tree::parse(gedcom.as_bytes()).unwrap();
+    let layout = json(&tree.layout("@I1@", "relatives", 0, "{}", false).unwrap());
+    let nodes = layout["nodes"].as_array().unwrap();
+    let crop_of = |id: &str, path: &str| {
+        nodes.iter().find(|n| n["id"] == id).unwrap()["portraitCrops"][path].clone()
+    };
+
+    let juan_crop = crop_of("@I1@", "fotos/familia-1920.jpg");
+    assert_eq!(juan_crop["x"].as_f64().unwrap(), 120.0);
+    assert_eq!(juan_crop["y"].as_f64().unwrap(), 45.0);
+    assert_eq!(juan_crop["width"].as_f64().unwrap(), 210.0);
+    assert_eq!(juan_crop["height"].as_f64().unwrap(), 220.0);
+    assert!(juan_crop.get("normalized").is_none());
+
+    let maria_crop = crop_of("@I2@", "fotos/familia-1920.jpg");
+    assert!((maria_crop["x"].as_f64().unwrap() - 0.55).abs() < 1e-4);
+    assert!((maria_crop["y"].as_f64().unwrap() - 0.12).abs() < 1e-4);
+    assert!((maria_crop["width"].as_f64().unwrap() - 0.30).abs() < 1e-4);
+    assert!((maria_crop["height"].as_f64().unwrap() - 0.40).abs() < 1e-4);
+    assert_eq!(maria_crop["normalized"].as_bool(), Some(true));
+
+    let pedro_details = json(&tree.details("@I3@").unwrap());
+    let pedro_media = &pedro_details["media"][0];
+    assert_eq!(pedro_media["crop"]["x"].as_f64().unwrap(), 40.0);
+    assert_eq!(pedro_media["crop"]["y"].as_f64().unwrap(), 20.0);
+    assert_eq!(pedro_media["crop"]["width"].as_f64().unwrap(), 200.0);
+    assert_eq!(pedro_media["crop"]["height"].as_f64().unwrap(), 240.0);
+}

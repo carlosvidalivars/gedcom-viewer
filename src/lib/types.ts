@@ -13,11 +13,13 @@ export type SearchResult = PersonLabel & {
   matchText?: string;
 };
 export type SearchResponse = { total: number; results: SearchResult[] };
+export type PortraitCrop = { x: number; y: number; width: number; height: number; normalized?: boolean };
 export type TreeNode = PersonLabel & {
   key: string;
   sex: string; birth: string; birthPlace: string; death: string; deathPlace: string; occupation: string;
   childCount: number; sourceCount: number; noteCount: number; milestone?: Event;
   portraits?: string[];
+  portraitCrops?: Record<string, PortraitCrop>;
   x: number; y: number; generation: number;
   canUp: boolean; canDown: boolean; upFamilies: string[]; downFamilies: string[]; distance: number;
   uncertain?: boolean;
@@ -31,7 +33,7 @@ export type Union = {
 export type Layout = { nodes: TreeNode[]; unions: Union[]; truncated: boolean };
 export type Stats = { people: number; families: number; root: string; warnings: string[]; warningCount: number };
 export type Event = { kind: string; date: string; place: string; value: string; lat?: number; lng?: number };
-export type Media = { path: string; title: string };
+export type Media = { path: string; title: string; crop?: PortraitCrop };
 export type Evidence = {
   notes: string[];
   media: Media[];

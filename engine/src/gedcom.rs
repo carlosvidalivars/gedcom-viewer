@@ -1,4 +1,6 @@
-use crate::{Attachment, Event, Evidence, Family, Media, MediaTarget, Person, Source, Tree};
+use crate::{
+    Attachment, Event, Evidence, Family, Media, MediaTarget, Person, PortraitCrop, Source, Tree,
+};
 use std::{borrow::Cow, collections::HashMap};
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
@@ -71,8 +73,79 @@ fn sections<'a, 'b>(
     })
 }
 
+fn parse_position(raw: &str) -> Option<PortraitCrop> {
+    let nums: Vec<f32> = raw
+        .split(|c: char| c.is_whitespace() || c == ',' || c == ';')
+        .filter(|part| !part.is_empty())
+        .filter_map(|part| part.parse::<f32>().ok())
+        .filter(|value| value.is_finite())
+        .collect();
+    if nums.len() < 4 {
+        return None;
+    }
+    let (x1, y1, x2, y2) = (nums[0], nums[1], nums[2], nums[3]);
+    let width = x2 - x1;
+    let height = y2 - y1;
+    if x1 < 0.0 || y1 < 0.0 || width <= 0.0 || height <= 0.0 {
+        return None;
+    }
+    let normalized = x2 <= 1.0 && y2 <= 1.0;
+    Some(PortraitCrop {
+        x: x1,
+        y: y1,
+        width,
+        height,
+        normalized,
+    })
+}
+
+fn parse_crop(lines: &[Line<'_>], level: usize) -> Option<PortraitCrop> {
+    for (line, children) in sections(lines, level) {
+        if line.tag == "CROP" {
+            let left = field(children, level + 1, "LEFT")
+                .parse::<f32>()
+                .ok()
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .unwrap_or(0.0);
+            let top = field(children, level + 1, "TOP")
+                .parse::<f32>()
+                .ok()
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .unwrap_or(0.0);
+            let width = field(children, level + 1, "WIDTH")
+                .parse::<f32>()
+                .ok()
+                .filter(|v| v.is_finite() && *v > 0.0);
+            let height = field(children, level + 1, "HEIGHT")
+                .parse::<f32>()
+                .ok()
+                .filter(|v| v.is_finite() && *v > 0.0);
+            let (width, height) = match (width, height) {
+                (Some(w), Some(h)) => (w, h),
+                (Some(w), None) => (w, w),
+                (None, Some(h)) => (h, h),
+                (None, None) => continue,
+            };
+            return Some(PortraitCrop {
+                x: left,
+                y: top,
+                width,
+                height,
+                normalized: false,
+            });
+        }
+        if line.tag == "_POSITION" {
+            if let Some(crop) = parse_position(line.value) {
+                return Some(crop);
+            }
+        }
+    }
+    None
+}
+
 fn media(lines: &[Line<'_>], level: usize) -> Vec<Media> {
     let title = field(lines, level, "TITL");
+    let shared_crop = parse_crop(lines, level);
     sections(lines, level)
         .filter(|(line, _)| line.tag == "FILE" && !line.value.is_empty())
         .map(|(line, children)| {
@@ -85,6 +158,7 @@ fn media(lines: &[Line<'_>], level: usize) -> Vec<Media> {
                     nested_title
                 }
                 .to_owned(),
+                crop: parse_crop(children, level + 1).or(shared_crop),
             }
         })
         .collect()
@@ -127,6 +201,7 @@ fn add_source_document(media: &mut Vec<Media>, path: &str) {
         media.push(Media {
             path: path.to_owned(),
             title: String::new(),
+            crop: None,
         });
     }
 }
@@ -188,6 +263,7 @@ fn nickname(first: &str, children: &[Line<'_>], level: usize, names: &mut Vec<St
 
 fn attachment(line: Line<'_>, children: &[Line<'_>], links: &mut Vec<Attachment>, portrait: bool) {
     let primary = field(children, line.level + 1, "_PRIM").eq_ignore_ascii_case("Y");
+    let crop = parse_crop(children, line.level + 1);
     if line.value.starts_with('@') {
         if let Some(existing) = links
             .iter_mut()
@@ -195,21 +271,29 @@ fn attachment(line: Line<'_>, children: &[Line<'_>], links: &mut Vec<Attachment>
         {
             existing.portrait |= portrait;
             existing.primary |= portrait && primary;
+            if existing.crop.is_none() || (portrait && primary && crop.is_some()) {
+                existing.crop = crop.or(existing.crop);
+            }
         } else {
             links.push(Attachment {
                 target: MediaTarget::Reference(line.value.to_owned()),
                 portrait,
                 primary: portrait && primary,
+                crop,
             });
         }
     } else {
         links.extend(
             media(children, line.level + 1)
                 .into_iter()
-                .map(|item| Attachment {
-                    target: MediaTarget::Inline(item),
-                    portrait,
-                    primary: portrait && primary,
+                .map(|item| {
+                    let item_crop = crop.or(item.crop);
+                    Attachment {
+                        target: MediaTarget::Inline(item),
+                        portrait,
+                        primary: portrait && primary,
+                        crop: item_crop,
+                    }
                 }),
         );
     }

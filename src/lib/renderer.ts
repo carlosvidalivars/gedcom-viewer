@@ -4,6 +4,7 @@ import { canPan, panMargin, type Camera, type PanFrame } from './pan-cache';
 import { Application, CanvasSource, Container, Graphics, Sprite, Texture } from 'pixi.js';
 import { accent, cardH, cardOutlineBaseWidth, cardW, drawMarriageCaption, drawMarriageMark, drawPersonCard, generationColors, marriageCaption } from './person-card';
 import { createPortraitCache } from './portraits';
+import { onManualPortraitFocusChange } from './portrait-framing';
 import { displayName, life } from './format';
 import { fitName, overviewFont, paintName, type NameLayout } from './name-layout';
 import { compactViewport } from './mobile';
@@ -423,6 +424,7 @@ export async function createRenderer(host: HTMLElement, actions: {
     schedule();
   }
   const portraits = createPortraitCache(refreshWorld);
+  const stopPortraitFocusSync = onManualPortraitFocusChange(refreshWorld);
   const rows = new Map<number, TreeNode[]>();
   const nodeByKey = new Map<string, TreeNode>();
   let hybridMode = false;
@@ -627,7 +629,9 @@ export async function createRenderer(host: HTMLElement, actions: {
         const root = node.key === focusKey;
         const onPath = pathKeys.has(node.key);
         const collapsedFlags = collapsed[node.key] ?? {};
-        const portrait = showPortraits && node.portraits ? portraits.pick(node.portraits, visiblePortraits) : undefined;
+        const portrait = showPortraits && node.portraits
+          ? portraits.pick(node.portraits, visiblePortraits, { personId: node.id, crops: node.portraitCrops })
+          : undefined;
         const style = [active, root, onPath, level, compactDetails, branchControls, outline, portrait?.uid,
           Object.keys(collapsedFlags).join(',')].join('|');
         let current = views.get(node.key);
@@ -1156,6 +1160,7 @@ export async function createRenderer(host: HTMLElement, actions: {
       });
     },
     destroy() {
+      stopPortraitFocusSync();
       observer.disconnect();
       listener.abort();
       preview.remove();

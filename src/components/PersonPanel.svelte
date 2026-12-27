@@ -5,6 +5,7 @@
   import ArrowRight from '@lucide/svelte/icons/arrow-right';
   import ArrowUp from '@lucide/svelte/icons/arrow-up';
   import CalendarDays from '@lucide/svelte/icons/calendar-days';
+  import Crop from '@lucide/svelte/icons/crop';
   import Crosshair from '@lucide/svelte/icons/crosshair';
   import FileText from '@lucide/svelte/icons/file-text';
   import Fingerprint from '@lucide/svelte/icons/fingerprint-pattern';
@@ -15,12 +16,20 @@
   import Search from '@lucide/svelte/icons/search';
   import X from '@lucide/svelte/icons/x';
   import Attachments from './Attachments.svelte';
+  import PortraitCropDialog from './PortraitCropDialog.svelte';
   import SourceDocumentDialog from './SourceDocumentDialog.svelte';
   import { cardDate, displayName, eventNames, life, lifespanAge } from '../lib/format';
   import { externalMedia, fetchMedia, isImage } from '../lib/github';
   import type { RepositoryContext } from '../lib/github';
   import { describeKinship } from '../lib/kinship';
   import type { LocalMedia } from '../lib/photo-source';
+  import {
+    detectPortraitFrame,
+    getManualPortraitFocus,
+    onManualPortraitFocusChange,
+    portraitImageCss,
+    type PortraitFrame,
+  } from '../lib/portrait-framing';
   import type { Details, Direction, Evidence, Kinship, PersonLabel, SearchResult, TreeNode } from '../lib/types';
 
   let { details, root, node, flags, context, path, findLocalMedia, searchPeople, compare, canBack = false, canForward = false, goBack, goForward, select, focus, branch, calculate, close }: {
@@ -36,9 +45,27 @@
   let openSource = $state.raw<Source>();
   let sourceButton: HTMLButtonElement | undefined;
   let portraitUrl = $state<string>();
+  let portraitUseCors = $state(true);
+  let portraitImgEl = $state<HTMLImageElement>();
+  let portraitFrame = $state<PortraitFrame>();
+  let portraitFrameRequest = 0;
+  let portraitFocusTick = $state(0);
+  let cropDialogOpen = $state(false);
+  let cropButton = $state<HTMLButtonElement>();
   let portraitController: AbortController | undefined;
   let portraitObjectUrl: string | undefined;
   let loadedPortraitKey = '';
+
+  const stopPortraitFocusSync = onManualPortraitFocusChange(() => {
+    portraitFocusTick++;
+  });
+
+  async function closeCropDialog() {
+    const opener = cropButton;
+    cropDialogOpen = false;
+    await tick();
+    opener?.focus({ preventScroll: true });
+  }
 
   async function closeSource() {
     const opener = sourceButton;
@@ -53,6 +80,36 @@
   const ageLabel = $derived(lifespanAge(birth?.date ?? '', death?.date ?? ''));
   const kinshipSummary = $derived(describeKinship(path));
   const primaryPath = $derived(node?.portraits?.[0] ?? details?.media.find(m => isImage(m.path))?.path ?? '');
+  const primaryGedcomCrop = $derived(
+    primaryPath
+      ? (node?.portraitCrops?.[primaryPath] ?? details?.media.find(m => m.path === primaryPath)?.crop)
+      : undefined,
+  );
+  const manualFocus = $derived.by(() => {
+    void portraitFocusTick;
+    return details?.id && primaryPath ? getManualPortraitFocus(details.id, primaryPath) : undefined;
+  });
+
+  async function refreshPortraitFrame(img: HTMLImageElement | undefined) {
+    if (!img || !img.complete || !img.naturalWidth || !img.naturalHeight) return;
+    const ticket = ++portraitFrameRequest;
+    const frame = await detectPortraitFrame(img, {
+      manual: manualFocus,
+      gedcomCrop: primaryGedcomCrop,
+    });
+    if (ticket === portraitFrameRequest) {
+      portraitFrame = frame;
+    }
+  }
+
+  $effect(() => {
+    void manualFocus;
+    void primaryGedcomCrop;
+    const img = portraitImgEl;
+    if (img && img.complete && img.naturalWidth > 0) {
+      void refreshPortraitFrame(img);
+    }
+  });
 
   // Load a crisp avatar portrait for the profile header when available.
   // The key prevents layout/branch refreshes from blanking or re-fetching the avatar.
@@ -70,6 +127,9 @@
       portraitObjectUrl = undefined;
     }
     portraitUrl = undefined;
+    portraitUseCors = true;
+    portraitFrame = undefined;
+    portraitFrameRequest++;
     if (!path) return;
 
     const remote = externalMedia(path);
@@ -103,6 +163,7 @@
   });
 
   onDestroy(() => {
+    stopPortraitFocusSync();
     portraitController?.abort();
     if (portraitObjectUrl) URL.revokeObjectURL(portraitObjectUrl);
     clearTimeout(compareTimer);
@@ -305,7 +366,41 @@
       use:dragZone={{ requireScrollTop: true }}
     >
       {#if portraitUrl}
-        <img class="profile-avatar" src={portraitUrl} alt="" referrerpolicy="no-referrer" onerror={() => { portraitUrl = undefined; }} />
+        <div class="profile-avatar-wrap">
+          <div class="profile-avatar-frame">
+            <img
+              bind:this={portraitImgEl}
+              class="profile-avatar-img"
+              class:is-framed={Boolean(portraitFrame)}
+              src={portraitUrl}
+              alt=""
+              crossorigin={externalMedia(primaryPath) && portraitUseCors ? 'anonymous' : undefined}
+              referrerpolicy="no-referrer"
+              style={portraitFrame ? portraitImageCss(portraitFrame) : undefined}
+              onload={(event) => void refreshPortraitFrame(event.currentTarget as HTMLImageElement)}
+              onerror={() => {
+                if (externalMedia(primaryPath) && portraitUseCors) {
+                  portraitUseCors = false;
+                  return;
+                }
+                portraitUrl = undefined;
+                portraitFrame = undefined;
+              }}
+            />
+          </div>
+          {#if portraitFrame}
+            <button
+              bind:this={cropButton}
+              type="button"
+              class="profile-avatar-edit"
+              title="Encuadrar rostro del retrato"
+              aria-label="Encuadrar rostro del retrato"
+              onclick={() => { cropDialogOpen = true; }}
+            >
+              <Crop size={12} />
+            </button>
+          {/if}
+        </div>
       {/if}
       <h2>{displayName(details)}</h2>
       {#if details.alternateNames?.length}<p class="profile-alternate-names">{details.alternateNames.join(' · ')}</p>{/if}
@@ -456,4 +551,16 @@
 {#if openSource}
   <SourceDocumentDialog title={openSource.title} media={openSource.media} links={openSource.links}
     {context} {findLocalMedia} dismiss={closeSource} />
+{/if}
+
+{#if cropDialogOpen && details && portraitUrl && portraitFrame && primaryPath}
+  <PortraitCropDialog
+    personId={details.id}
+    personName={displayName(details)}
+    path={primaryPath}
+    imageUrl={portraitUrl}
+    currentFrame={portraitFrame}
+    hasManualOverride={Boolean(manualFocus)}
+    dismiss={closeCropDialog}
+  />
 {/if}
