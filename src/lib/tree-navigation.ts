@@ -17,8 +17,17 @@ export function limitPan(camera: Camera, box: Bounds | undefined, width: number,
   };
 }
 
+const wheelZoomSensitivity = 0.008;
+const wheelZoomLimit = 0.5;
+
+type GestureEventLike = Event & {
+  scale?: number;
+  clientX?: number;
+  clientY?: number;
+};
+
 type Navigation = {
-  point: (event: PointerEvent | WheelEvent) => Point;
+  point: (event: { clientX: number; clientY: number }) => Point;
   stop: () => boolean;
   pan: (dx: number, dy: number, duration?: number) => void;
   zoom: (factor: number, x: number, y: number) => void;
@@ -37,6 +46,7 @@ export function bindTreeNavigation(canvas: HTMLCanvasElement, actions: Navigatio
   let lastTap: (Point & { at: number }) | undefined;
   let doubleTapOrigin: Point | undefined;
   let oneFingerZoom = false;
+  let gestureScale = 1;
 
   canvas.addEventListener('wheel', event => {
     event.preventDefault();
@@ -46,13 +56,36 @@ export function bindTreeNavigation(canvas: HTMLCanvasElement, actions: Navigatio
     if (event.ctrlKey || event.metaKey) {
       // Trackpad pinch also arrives as Ctrl+wheel.
       const { x, y } = actions.point(event);
-      actions.zoom(Math.exp(Math.max(-0.4, Math.min(0.4, -dy * 0.0025))), x, y);
+      actions.zoom(Math.exp(Math.max(-wheelZoomLimit, Math.min(wheelZoomLimit, -dy * wheelZoomSensitivity))), x, y);
     } else if (event.shiftKey) {
       // Some platforms already convert Shift+wheel to horizontal deltas.
       actions.pan(Math.abs(dy) > Math.abs(dx) ? -dy : -dx, 0);
     } else {
       actions.pan(-dx, -dy);
     }
+  }, { signal, passive: false });
+
+  // Safari macOS dispatches gesture* events for trackpad pinch instead of Ctrl+wheel.
+  canvas.addEventListener('gesturestart', raw => {
+    const event = raw as GestureEventLike;
+    event.preventDefault();
+    gestureScale = typeof event.scale === 'number' && event.scale > 0 ? event.scale : 1;
+  }, { signal, passive: false });
+  canvas.addEventListener('gesturechange', raw => {
+    const event = raw as GestureEventLike;
+    event.preventDefault();
+    if (typeof event.scale !== 'number' || !Number.isFinite(event.scale) || event.scale <= 0) return;
+    const ratio = event.scale / gestureScale;
+    gestureScale = event.scale;
+    if (ratio === 1) return;
+    const { x, y } = typeof event.clientX === 'number' && typeof event.clientY === 'number'
+      ? actions.point({ clientX: event.clientX, clientY: event.clientY })
+      : { x: canvas.clientWidth / 2, y: canvas.clientHeight / 2 };
+    actions.zoom(ratio, x, y);
+  }, { signal, passive: false });
+  canvas.addEventListener('gestureend', raw => {
+    raw.preventDefault();
+    gestureScale = 1;
   }, { signal, passive: false });
 
   canvas.tabIndex = 0;

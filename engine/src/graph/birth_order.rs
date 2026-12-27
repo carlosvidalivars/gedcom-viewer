@@ -2,7 +2,7 @@ use crate::Person;
 
 type DateKey = (i32, u8, u8);
 
-pub(super) fn key(person: &Person) -> (bool, i32, u8, u8) {
+pub(crate) fn key(person: &Person) -> (bool, i32, u8, u8) {
     let date = person
         .events
         .iter()

@@ -275,13 +275,14 @@ h1 { font: 650 clamp(30px, 3vw, 38px)/.95 var(--font-display); letter-spacing: -
 .panel-bar .icon-button { color: inherit; }
 .panel-bar .icon-button:hover:not(:disabled) { background: var(--accent-soft); }
 .panel-bar :focus-visible { outline-color: var(--accent); }
-.panel-bar span { display: inline-flex; align-items: center; gap: 8px; }
-.panel-bar-actions { display: inline-flex; align-items: center; gap: 2px; }
+.panel-bar > span { display: inline-flex; align-items: center; gap: 8px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.panel-bar-actions { display: inline-flex; align-items: center; gap: 2px; flex: none; }
 .panel-bar .print-button {
   display: inline-flex; align-items: center; justify-content: center; gap: 5px;
   width: auto; padding: 0 9px; border-radius: 8px; font-size: 11.5px; font-weight: 700;
 }
 .panel-bar .print-button span { display: inline; gap: 0; }
+.panel-bar .copy-link-btn.is-copied { background: var(--accent-soft); color: var(--accent-ink); }
 .profile {
   padding: 22px 16px 16px; text-align: center; border-bottom: 1px solid var(--line);
   background: linear-gradient(155deg, #e1f3eb, #f6faf8 80%);
@@ -361,6 +362,41 @@ h1 { font: 650 clamp(30px, 3vw, 38px)/.95 var(--font-display); letter-spacing: -
 .event-row { display: flex; gap: 9px; align-items: start; margin: 9px 0 4px; font-size: 12px; color: var(--muted); }
 .event-row strong { font-size: 12px; color: var(--color-ink); font-weight: 800; }
 .event-icon { background: var(--accent-soft); color: var(--accent); display: grid; place-items: center; width: 29px; height: 29px; border-radius: 8px; flex: none; }
+.life-timeline {
+  position: relative; list-style: none; margin: 6px 0 0; padding: 0 0 0 18px;
+  display: flex; flex-direction: column; gap: 11px;
+}
+.life-timeline::before {
+  content: ""; position: absolute; left: 5px; top: 8px; bottom: 8px; width: 2px;
+  background: #d8e5df; border-radius: 999px;
+}
+.life-item { position: relative; }
+.life-dot {
+  position: absolute; left: -17px; top: 5px; width: 10px; height: 10px; border-radius: 50%;
+  background: var(--muted); border: 2px solid var(--white); box-shadow: 0 0 0 1px #c7d8d1;
+}
+.life-dot.is-birth { background: #1a8363; box-shadow: 0 0 0 1px #8bc8b3; }
+.life-dot.is-family { background: #b38a3e; box-shadow: 0 0 0 1px #dfc690; }
+.life-dot.is-death { background: #8f4f4b; box-shadow: 0 0 0 1px #d6aba8; }
+.life-card { display: flex; flex-direction: column; gap: 2px; min-width: 0; font-size: 12px; color: var(--muted); }
+.life-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.life-head strong { font-size: 12.5px; color: var(--color-ink); font-weight: 800; }
+.life-age {
+  flex: none; padding: 1px 6px; border-radius: 999px;
+  background: var(--accent-soft); color: var(--accent-ink);
+  font-size: 10.5px; font-weight: 800; font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.life-meta { color: #314d46; font-weight: 600; overflow-wrap: anywhere; }
+.life-place { display: inline-flex; align-items: baseline; gap: 4px; font-size: 11.5px; color: var(--muted); overflow-wrap: anywhere; }
+.life-place svg { flex: none; transform: translateY(1px); }
+.life-related { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
+.life-related-chip {
+  display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 999px;
+  border: 1px solid var(--line); background: var(--field); color: var(--accent-ink);
+  font-size: 11px; font-weight: 700; text-align: left;
+}
+.life-related-chip:hover { background: var(--accent-soft); border-color: var(--accent-border); }
+.undated-facts { margin-top: 12px; padding-top: 9px; border-top: 1px solid #edf2ef; }
 .family-group + .family-group { margin-top: 9px; padding-top: 7px; border-top: 1px solid #efeee6; }
 .link-row {
   display: flex; justify-content: space-between; align-items: center; text-align: left; width: 100%; gap: 8px;
@@ -690,6 +726,8 @@ dialog.shortcuts-dialog { width: min(620px, calc(100% - var(--safe-left) - var(-
     position: sticky; top: 0; z-index: 1;
     min-height: 46px; padding-top: 10px;
   }
+  .panel-bar .print-button { width: 38px; padding: 0; }
+  .panel-bar .print-button span { display: none; }
   .panel-bar::before {
     content: ""; position: absolute; top: 6px; left: 50%; transform: translateX(-50%);
     width: 34px; height: 4px; border-radius: 999px; background: var(--accent-border);
@@ -936,6 +974,11 @@ dialog.shortcuts-dialog { width: min(620px, calc(100% - var(--safe-left) - var(-
     background: #eef4f1 !important; color: #103d38 !important;
     -webkit-print-color-adjust: exact; print-color-adjust: exact;
   }
+  .life-timeline::before { background: #b9c7c2 !important; }
+  .life-dot { border-color: #fff !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .life-age { background: #eef4f1 !important; color: #103d38 !important; border: 1px solid #b9c7c2; }
+  .life-related-chip { border-color: #b9c7c2 !important; background: #fff !important; color: #111 !important; }
+  .life-related-chip svg { display: none !important; }
   .link-row { color: #111 !important; padding: 3px 0 !important; font-size: 12px !important; }
   .link-row > svg, .attachment svg, .media-link svg { display: none !important; }
   .kinship-badge {

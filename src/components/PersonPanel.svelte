@@ -5,12 +5,14 @@
   import ArrowRight from '@lucide/svelte/icons/arrow-right';
   import ArrowUp from '@lucide/svelte/icons/arrow-up';
   import CalendarDays from '@lucide/svelte/icons/calendar-days';
+  import Check from '@lucide/svelte/icons/check';
   import Crop from '@lucide/svelte/icons/crop';
   import Crosshair from '@lucide/svelte/icons/crosshair';
   import FileText from '@lucide/svelte/icons/file-text';
   import Fingerprint from '@lucide/svelte/icons/fingerprint-pattern';
   import GitBranch from '@lucide/svelte/icons/git-branch';
   import GitCompare from '@lucide/svelte/icons/git-compare';
+  import Link2 from '@lucide/svelte/icons/link-2';
   import MapPin from '@lucide/svelte/icons/map-pin';
   import Printer from '@lucide/svelte/icons/printer';
   import Search from '@lucide/svelte/icons/search';
@@ -18,7 +20,7 @@
   import Attachments from './Attachments.svelte';
   import PortraitCropDialog from './PortraitCropDialog.svelte';
   import SourceDocumentDialog from './SourceDocumentDialog.svelte';
-  import { cardDate, displayName, eventNames, life, lifespanAge } from '../lib/format';
+  import { cardDate, displayName, eventNames, formatEventAge, life, lifespanAge } from '../lib/format';
   import { externalMedia, fetchMedia, isImage } from '../lib/github';
   import type { RepositoryContext } from '../lib/github';
   import { describeKinship } from '../lib/kinship';
@@ -32,18 +34,21 @@
   } from '../lib/portrait-framing';
   import type { Details, Direction, Evidence, Kinship, PersonLabel, SearchResult, TreeNode } from '../lib/types';
 
-  let { details, root, node, flags, context, path, findLocalMedia, searchPeople, compare, canBack = false, canForward = false, goBack, goForward, select, focus, branch, calculate, close }: {
+  let { details, root, node, flags, context, path, findLocalMedia, searchPeople, compare, canBack = false, canForward = false, goBack, goForward, copyLink, select, focus, branch, calculate, close }: {
     details?: Details; root: string; node?: TreeNode; flags: Direction[]; context?: RepositoryContext;
     path?: Kinship; select: (id: string) => void; focus: () => void; branch: (direction: Direction) => void;
     searchPeople: (query: string) => Promise<SearchResult[]>;
     compare: (otherId: string, personId: string) => Promise<Kinship | undefined>;
     findLocalMedia: LocalMedia; canBack?: boolean; canForward?: boolean; goBack?: () => void; goForward?: () => void;
+    copyLink?: () => Promise<boolean> | void;
     calculate: () => void; close: () => void;
   } = $props();
 
   type Source = Evidence['sources'][number];
   let openSource = $state.raw<Source>();
   let sourceButton: HTMLButtonElement | undefined;
+  let linkCopied = $state(false);
+  let copyTimer: ReturnType<typeof setTimeout> | undefined;
   let portraitUrl = $state<string>();
   let portraitUseCors = $state(true);
   let portraitImgEl = $state<HTMLImageElement>();
@@ -77,7 +82,28 @@
   const birth = $derived(details?.events.find(event => event.kind === 'BIRT'));
   const death = $derived(details?.events.find(event => event.kind === 'DEAT'));
   const otherEvents = $derived(details?.events.filter(event => event !== birth && event !== death) ?? []);
+  const timelineEvents = $derived(details?.timeline ?? []);
+  const datedTimeline = $derived(timelineEvents.filter(event => event.year !== undefined));
+  const undatedTimeline = $derived(timelineEvents.filter(event => event.year === undefined));
+  const hasBiographical = $derived(Boolean(timelineEvents.length || birth || death || otherEvents.length));
   const ageLabel = $derived(lifespanAge(birth?.date ?? '', death?.date ?? ''));
+
+  async function handleCopyLink() {
+    if (!copyLink) return;
+    const ok = await copyLink();
+    if (ok !== false) {
+      linkCopied = true;
+      clearTimeout(copyTimer);
+      copyTimer = setTimeout(() => { linkCopied = false; }, 2200);
+    }
+  }
+
+  function timelineDotClass(kind: string): string {
+    if (kind === 'BIRT' || kind === 'BAPM' || kind === 'CHR') return 'is-birth';
+    if (kind === 'MARR' || kind === 'ENGA' || kind === 'CHIL_BIRT' || kind === 'DIV') return 'is-family';
+    if (kind === 'DEAT' || kind === 'BURI' || kind === 'CREM') return 'is-death';
+    return '';
+  }
   const kinshipSummary = $derived(describeKinship(path));
   const primaryPath = $derived(node?.portraits?.[0] ?? details?.media.find(m => isImage(m.path))?.path ?? '');
   const primaryGedcomCrop = $derived(
@@ -167,6 +193,7 @@
     portraitController?.abort();
     if (portraitObjectUrl) URL.revokeObjectURL(portraitObjectUrl);
     clearTimeout(compareTimer);
+    clearTimeout(copyTimer);
   });
 
   let compareOpen = $state(false);
@@ -185,6 +212,8 @@
     if (id === lastDetailsId) return;
     lastDetailsId = id;
     clearTimeout(compareTimer);
+    clearTimeout(copyTimer);
+    linkCopied = false;
     compareRequest++;
     compareOpen = false;
     compareQuery = '';
@@ -355,6 +384,14 @@
         <button type="button" class="icon-button" aria-label="Persona anterior (Alt+←)" title="Persona anterior (Alt+←)" disabled={!canBack} onclick={goBack}><ArrowLeft size={16} /></button>
         <button type="button" class="icon-button" aria-label="Persona siguiente (Alt+→)" title="Persona siguiente (Alt+→)" disabled={!canForward} onclick={goForward}><ArrowRight size={16} /></button>
       {/if}
+      {#if copyLink && details}
+        <button type="button" class="icon-button copy-link-btn" class:is-copied={linkCopied}
+          aria-label={linkCopied ? 'Enlace copiado' : 'Copiar enlace directo a esta persona'}
+          title={linkCopied ? 'Enlace copiado' : 'Copiar enlace directo'}
+          onclick={() => void handleCopyLink()}>
+          {#if linkCopied}<Check size={15} />{:else}<Link2 size={15} />{/if}
+        </button>
+      {/if}
       <button type="button" class="icon-button print-button" aria-label="Imprimir ficha" title="Imprimir ficha" onclick={() => window.print()}><Printer size={15} /><span>Imprimir ficha</span></button>
       <button type="button" class="icon-button panel-close" aria-label="Cerrar ficha" onclick={close}><X size={17} /></button>
     </div>
@@ -416,20 +453,82 @@
       </div>
     </div>
 
-    {#if birth || death || otherEvents.length}
+    {#if hasBiographical}
       <section>
-        <h3>Datos biográficos</h3>
-        {#each [birth, death, ...otherEvents].filter(Boolean) as event}
-          {#if event}
-            <div class="event-row">
-              <div class="event-icon">{#if event.place}<MapPin size={15} />{:else}<CalendarDays size={15} />{/if}</div>
-              <div><strong>{eventNames[event.kind] ?? event.kind}</strong>
-                <div>{[cardDate(event.date), event.value].filter(Boolean).join(' · ')}</div>
-                {#if event.place}<div>{event.place}</div>{/if}
-              </div>
+        <h3>{datedTimeline.length ? 'Línea temporal' : 'Datos biográficos'}</h3>
+        {#if datedTimeline.length}
+          <ol class="life-timeline" aria-label="Línea temporal de eventos vitales">
+            {#each datedTimeline as event, i (`${event.kind}-${event.date ?? ''}-${i}`)}
+              {@const evAge = formatEventAge(event.ageYears, event.ageApprox)}
+              {@const dateAndValue = [cardDate(event.date ?? ''), event.value].filter(Boolean).join(' · ')}
+              <li class="life-item">
+                <span class={`life-dot ${timelineDotClass(event.kind)}`} aria-hidden="true"></span>
+                <div class="life-card">
+                  <div class="life-head">
+                    <strong>{eventNames[event.kind] ?? event.kind}</strong>
+                    {#if evAge}<span class="life-age">{evAge}</span>{/if}
+                  </div>
+                  {#if dateAndValue}<div class="life-meta">{dateAndValue}</div>{/if}
+                  {#if event.place}<div class="life-place"><MapPin size={12} aria-hidden="true" /><span>{event.place}</span></div>{/if}
+                  {#if event.related?.length}
+                    <div class="life-related">
+                      {#each event.related as person (person.id)}
+                        <button type="button" class="life-related-chip" onclick={() => select(person.id)}>
+                          <span>{displayName(person)}</span><ArrowRight size={11} />
+                        </button>
+                      {/each}
+                    </div>
+                  {/if}
+                </div>
+              </li>
+            {/each}
+          </ol>
+          {#if undatedTimeline.length}
+            <div class="undated-facts">
+              <h4>Otros datos sin fecha</h4>
+              {#each undatedTimeline as event, i (`u-${event.kind}-${i}`)}
+                <div class="event-row">
+                  <div class="event-icon">{#if event.place}<MapPin size={15} />{:else}<CalendarDays size={15} />{/if}</div>
+                  <div>
+                    <strong>{eventNames[event.kind] ?? event.kind}</strong>
+                    {#if event.date || event.value}<div>{[cardDate(event.date ?? ''), event.value].filter(Boolean).join(' · ')}</div>{/if}
+                    {#if event.place}<div>{event.place}</div>{/if}
+                    {#if event.related?.length}
+                      <div class="life-related">
+                        {#each event.related as person (person.id)}
+                          <button type="button" class="life-related-chip" onclick={() => select(person.id)}>
+                            <span>{displayName(person)}</span><ArrowRight size={11} />
+                          </button>
+                        {/each}
+                      </div>
+                    {/if}
+                  </div>
+                </div>
+              {/each}
             </div>
           {/if}
-        {/each}
+        {:else}
+          {#each (undatedTimeline.length ? undatedTimeline : [birth, death, ...otherEvents].filter(Boolean)) as event}
+            {#if event}
+              <div class="event-row">
+                <div class="event-icon">{#if event.place}<MapPin size={15} />{:else}<CalendarDays size={15} />{/if}</div>
+                <div><strong>{eventNames[event.kind] ?? event.kind}</strong>
+                  <div>{[cardDate(event.date ?? ''), event.value].filter(Boolean).join(' · ')}</div>
+                  {#if event.place}<div>{event.place}</div>{/if}
+                  {#if 'related' in event && event.related?.length}
+                    <div class="life-related">
+                      {#each event.related as person (person.id)}
+                        <button type="button" class="life-related-chip" onclick={() => select(person.id)}>
+                          <span>{displayName(person)}</span><ArrowRight size={11} />
+                        </button>
+                      {/each}
+                    </div>
+                  {/if}
+                </div>
+              </div>
+            {/if}
+          {/each}
+        {/if}
       </section>
     {/if}
 

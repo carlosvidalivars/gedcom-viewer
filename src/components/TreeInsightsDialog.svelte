@@ -2,8 +2,11 @@
   import { onMount } from 'svelte';
   import AlertCircle from '@lucide/svelte/icons/circle-exclamation-point';
   import AlertTriangle from '@lucide/svelte/icons/triangle-exclamation-point';
+  import ArrowDownAZ from '@lucide/svelte/icons/arrow-down-a-z';
+  import ArrowUpDown from '@lucide/svelte/icons/arrow-up-down';
   import Award from '@lucide/svelte/icons/award';
   import BarChart3 from '@lucide/svelte/icons/chart-column';
+  import BookOpen from '@lucide/svelte/icons/book-open';
   import CalendarDays from '@lucide/svelte/icons/calendar-days';
   import CheckCircle2 from '@lucide/svelte/icons/circle-check';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
@@ -12,30 +15,57 @@
   import Info from '@lucide/svelte/icons/info';
   import LoaderCircle from '@lucide/svelte/icons/loader-circle';
   import MapPin from '@lucide/svelte/icons/map-pin';
+  import Search from '@lucide/svelte/icons/search';
   import ShieldCheck from '@lucide/svelte/icons/shield-check';
   import Users from '@lucide/svelte/icons/users';
   import X from '@lucide/svelte/icons/x';
-  import { cardDate, displayName, eventNames } from '../lib/format';
-  import type { PersonLabel, TreeInsights } from '../lib/types';
+  import { filterAndSortDirectory, type DirectorySort } from '../lib/deep-link';
+  import { cardDate, displayName, eventNames, life } from '../lib/format';
+  import type { PersonLabel, TreeDirectory, TreeInsights } from '../lib/types';
 
-  type Tab = 'overview' | 'coverage' | 'timeline' | 'audit';
+  type Tab = 'overview' | 'index' | 'coverage' | 'timeline' | 'audit';
   type TimelineFilter = 'all' | 'BIRT' | 'MARR' | 'DEAT';
+  type IndexKind = 'surnames' | 'places';
 
-  let { data, loading, error, select, dismiss }: {
+  let { data, loading, error, directory, directoryLoading = false, directoryError = '', loadDirectory, select, dismiss }: {
     data?: TreeInsights;
     loading: boolean;
     error: string;
+    directory?: TreeDirectory;
+    directoryLoading?: boolean;
+    directoryError?: string;
+    loadDirectory?: () => void;
     select: (id: string) => void;
     dismiss: () => void;
   } = $props();
 
   const headingId = $props.id();
-  const tabOrder: Tab[] = ['overview', 'coverage', 'timeline', 'audit'];
+  const tabOrder: Tab[] = ['overview', 'index', 'coverage', 'timeline', 'audit'];
   let dialog: HTMLDialogElement;
   let tab = $state<Tab>('overview');
   let expandedGroup = $state<string | null>(null);
+  let indexKind = $state<IndexKind>('surnames');
+  let indexSort = $state<DirectorySort>('frequency');
+  let indexQuery = $state('');
+  let indexLimit = $state(80);
+  let expandedDirectory = $state<string | null>(null);
   let timelineLineageOnly = $state(false);
   let timelineKind = $state<TimelineFilter>('all');
+
+  function openIndex(kind: IndexKind) {
+    indexKind = kind;
+    indexQuery = '';
+    indexLimit = 80;
+    expandedDirectory = null;
+    tab = 'index';
+    loadDirectory?.();
+  }
+
+  $effect(() => {
+    if (tab === 'index' && !directory && !directoryLoading && !directoryError) {
+      loadDirectory?.();
+    }
+  });
 
   onMount(() => {
     const element = dialog;
@@ -87,6 +117,16 @@
   );
   const maxPlaceCount = $derived(
     data?.places.reduce((max, g) => Math.max(max, g.count), 1) ?? 1,
+  );
+  const activeDirectorySource = $derived(
+    indexKind === 'surnames' ? (directory?.surnames ?? []) : (directory?.places ?? []),
+  );
+  const filteredDirectory = $derived(
+    filterAndSortDirectory(activeDirectorySource, indexQuery, indexSort),
+  );
+  const visibleDirectory = $derived(filteredDirectory.slice(0, indexLimit));
+  const maxDirectoryCount = $derived(
+    activeDirectorySource.reduce((max, g) => Math.max(max, g.count), 1),
   );
   const filteredTimeline = $derived.by(() => {
     if (!data) return [];
@@ -140,6 +180,11 @@
           aria-selected={tab === 'overview'} tabindex={tab === 'overview' ? 0 : -1} class:active={tab === 'overview'}
           onclick={() => { tab = 'overview'; }} onkeydown={(event) => tabKeys(event, 'overview')}>
           <BarChart3 size={14} /> Resumen
+        </button>
+        <button type="button" role="tab" id="insights-tab-index" aria-controls="insights-panel"
+          aria-selected={tab === 'index'} tabindex={tab === 'index' ? 0 : -1} class:active={tab === 'index'}
+          onclick={() => { tab = 'index'; loadDirectory?.(); }} onkeydown={(event) => tabKeys(event, 'index')}>
+          <BookOpen size={14} /> Índice
         </button>
         <button type="button" role="tab" id="insights-tab-coverage" aria-controls="insights-panel"
           aria-selected={tab === 'coverage'} tabindex={tab === 'coverage' ? 0 : -1} class:active={tab === 'coverage'}
@@ -274,7 +319,12 @@
       <div class="two-col-grid">
         {#if data.surnames.length > 0}
           <section class="insights-section">
-            <h3><Users size={16} /> Apellidos frecuentes</h3>
+            <div class="section-heading-row">
+              <h3><Users size={16} /> Apellidos frecuentes</h3>
+              <button type="button" class="section-link-btn" onclick={() => openIndex('surnames')}>
+                Ver todos <ChevronRight size={13} />
+              </button>
+            </div>
             <ul class="ranked-list">
               {#each data.surnames as group (group.label)}
                 {@const key = `s:${group.label}`}
@@ -304,7 +354,12 @@
 
         {#if data.places.length > 0}
           <section class="insights-section">
-            <h3><MapPin size={16} /> Localidades frecuentes</h3>
+            <div class="section-heading-row">
+              <h3><MapPin size={16} /> Localidades frecuentes</h3>
+              <button type="button" class="section-link-btn" onclick={() => openIndex('places')}>
+                Ver todos <ChevronRight size={13} />
+              </button>
+            </div>
             <ul class="ranked-list">
               {#each data.places as group (group.label)}
                 {@const key = `p:${group.label}`}
@@ -332,6 +387,124 @@
           </section>
         {/if}
       </div>
+
+    {:else if tab === 'index'}
+      <div class="directory-controls">
+        <div class="map-filters" role="group" aria-label="Elegir índice">
+          <button type="button" class:active={indexKind === 'surnames'} aria-pressed={indexKind === 'surnames'}
+            onclick={() => { indexKind = 'surnames'; indexLimit = 80; expandedDirectory = null; }}>
+            <Users size={14} /> Apellidos
+            {#if directory}<span class="dir-count-pill">{directory.surnames.length}</span>{/if}
+          </button>
+          <button type="button" class:active={indexKind === 'places'} aria-pressed={indexKind === 'places'}
+            onclick={() => { indexKind = 'places'; indexLimit = 80; expandedDirectory = null; }}>
+            <MapPin size={14} /> Lugares
+            {#if directory}<span class="dir-count-pill">{directory.places.length}</span>{/if}
+          </button>
+        </div>
+
+        <label class="dir-search">
+          <Search size={14} aria-hidden="true" />
+          <input type="search" bind:value={indexQuery}
+            oninput={() => { indexLimit = 80; }}
+            placeholder={indexKind === 'surnames' ? 'Filtrar apellido o persona…' : 'Filtrar localidad o persona…'}
+            aria-label={indexKind === 'surnames' ? 'Filtrar índice de apellidos' : 'Filtrar índice de lugares'} />
+          {#if indexQuery}
+            <button type="button" class="icon-button dir-clear" aria-label="Borrar filtro"
+              onclick={() => { indexQuery = ''; indexLimit = 80; }}>
+              <X size={13} />
+            </button>
+          {/if}
+        </label>
+
+        <div class="map-filters" role="group" aria-label="Orden del índice">
+          <button type="button" class:active={indexSort === 'frequency'} aria-pressed={indexSort === 'frequency'}
+            title="Ordenar por frecuencia" onclick={() => { indexSort = 'frequency'; }}>
+            <ArrowUpDown size={13} /> Frecuencia
+          </button>
+          <button type="button" class:active={indexSort === 'alpha'} aria-pressed={indexSort === 'alpha'}
+            title="Ordenar alfabéticamente" onclick={() => { indexSort = 'alpha'; }}>
+            <ArrowDownAZ size={13} /> A–Z
+          </button>
+        </div>
+      </div>
+
+      {#if directoryError}
+        <div class="insights-empty">
+          <p class="inline-error" role="alert">{directoryError}</p>
+          {#if loadDirectory}
+            <button type="button" class="secondary-button" onclick={() => loadDirectory?.()}>
+              Reintentar
+            </button>
+          {/if}
+        </div>
+      {:else if directoryLoading || !directory}
+        <div class="insights-empty">
+          <LoaderCircle size={22} class="spin" />
+          <p>Preparando el índice completo…</p>
+        </div>
+      {:else if filteredDirectory.length === 0}
+        <div class="insights-empty">
+          <BookOpen size={22} />
+          <p>{indexQuery.trim() ? 'No hay coincidencias para este filtro.' : `No hay ${indexKind === 'surnames' ? 'apellidos' : 'lugares'} registrados en el árbol.`}</p>
+        </div>
+      {:else}
+        <section class="insights-section">
+          <div class="dir-summary-bar">
+            <span>
+              Mostrando <strong>{visibleDirectory.length}</strong> de <strong>{filteredDirectory.length}</strong>
+              {indexKind === 'surnames'
+                ? (filteredDirectory.length === 1 ? 'apellido' : 'apellidos')
+                : (filteredDirectory.length === 1 ? 'lugar' : 'lugares')}
+            </span>
+            <span class="quiet">Pulsa cualquier entrada para ver todas las personas</span>
+          </div>
+          <ul class="ranked-list directory-list">
+            {#each visibleDirectory as entry (`${indexKind}:${entry.normalized}`)}
+              {@const key = `${indexKind}:${entry.normalized}`}
+              {@const expanded = expandedDirectory === key}
+              <li class="dir-item" class:is-expanded={expanded}>
+                <button type="button" class="ranked-row dir-row" aria-expanded={expanded}
+                  onclick={() => { expandedDirectory = expanded ? null : key; }}>
+                  <div class="ranked-head">
+                    <span class="dir-label">
+                      <strong>{entry.label}</strong>
+                      {#if entry.earliestYear !== undefined && entry.latestYear !== undefined}
+                        <small>{entry.earliestYear === entry.latestYear ? entry.earliestYear : `${entry.earliestYear}–${entry.latestYear}`}</small>
+                      {/if}
+                    </span>
+                    <span class="dir-count">{entry.count} {entry.count === 1 ? 'persona' : 'personas'}</span>
+                  </div>
+                  <div class="ranked-bar" class:place-bar={indexKind === 'places'}>
+                    <span style:width={`${Math.max(4, Math.round((entry.count / maxDirectoryCount) * 100))}%`}></span>
+                  </div>
+                </button>
+                {#if expanded}
+                  <ul class="dir-people">
+                    {#each entry.people as person (person.id)}
+                      {@const years = life(person.birth ?? '', person.death ?? '')}
+                      <li>
+                        <button type="button" class="dir-person-btn" onclick={() => choose(person.id)}>
+                          <span class="dir-person-name">{displayName(person)}</span>
+                          {#if years}<span class="dir-person-years">{years}</span>{/if}
+                          <ChevronRight size={13} />
+                        </button>
+                      </li>
+                    {/each}
+                  </ul>
+                {/if}
+              </li>
+            {/each}
+          </ul>
+          {#if filteredDirectory.length > visibleDirectory.length}
+            <div class="dir-more">
+              <button type="button" class="secondary-button" onclick={() => { indexLimit += 100; }}>
+                Mostrar más ({filteredDirectory.length - visibleDirectory.length} restantes)
+              </button>
+            </div>
+          {/if}
+        </section>
+      {/if}
 
     {:else if tab === 'coverage'}
       <section class="insights-section">
@@ -898,6 +1071,133 @@
   .audit-card.is-warning .audit-icon { color: #987037; }
   .audit-content { min-width: 0; flex: 1; }
   .audit-content p { margin: 0 0 6px; font-size: 13px; font-weight: 650; }
+
+  .section-heading-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 11px;
+  }
+  .section-heading-row h3 { margin: 0; }
+  .section-link-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 4px 8px;
+    border-radius: 7px;
+    font-size: 11.5px;
+    font-weight: 750;
+    color: var(--accent-ink);
+  }
+  .section-link-btn:hover { background: var(--accent-soft); }
+
+  .directory-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 10px;
+  }
+  .directory-controls .map-filters button {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .dir-count-pill {
+    padding: 0 5px;
+    min-width: 18px;
+    height: 17px;
+    border-radius: 999px;
+    background: #e4f0eb;
+    color: var(--accent-ink);
+    font-size: 10.5px;
+    font-weight: 800;
+    display: inline-grid;
+    place-items: center;
+  }
+  .map-filters button.active .dir-count-pill { background: #ffffff33; color: #ffffff; }
+  .dir-search {
+    flex: 1 1 200px;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 0 10px;
+    min-height: 36px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--white);
+    color: var(--muted);
+  }
+  .dir-search:focus-within { border-color: var(--accent-border); }
+  .dir-search input {
+    flex: 1;
+    min-width: 0;
+    height: 34px;
+    background: transparent;
+    font-size: 12.5px;
+    color: var(--color-ink);
+    outline: none;
+  }
+  .dir-clear { width: 24px; height: 24px; }
+  .dir-summary-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 4px 12px;
+    margin-bottom: 10px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .dir-summary-bar strong { color: var(--color-ink); }
+  .directory-list { gap: 4px; }
+  .dir-item {
+    border: 1px solid transparent;
+    border-radius: 9px;
+  }
+  .dir-item.is-expanded {
+    border-color: var(--accent-border);
+    background: #fbfdfc;
+  }
+  .dir-row { padding: 7px 9px; }
+  .dir-label {
+    display: inline-flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-width: 0;
+  }
+  .dir-label strong { color: var(--color-ink); font-size: 13px; }
+  .dir-label small { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .dir-count { font-size: 11.5px; font-weight: 750; color: var(--accent-ink); white-space: nowrap; }
+  .dir-people {
+    list-style: none;
+    margin: 2px 0 0;
+    padding: 4px 8px 8px;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: 5px;
+    border-top: 1px solid #e7efeb;
+  }
+  .dir-person-btn {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 8px;
+    border-radius: 7px;
+    border: 1px solid #e4ece8;
+    background: var(--white);
+    text-align: left;
+    font-size: 12px;
+    color: var(--color-ink);
+  }
+  .dir-person-btn:hover { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent-ink); }
+  .dir-person-name { flex: 1; min-width: 0; font-weight: 700; overflow-wrap: anywhere; }
+  .dir-person-years { flex: none; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .dir-person-btn :global(svg) { flex: none; color: var(--muted); }
+  .dir-more { display: flex; justify-content: center; margin-top: 12px; }
 
   @media (max-width: 720px) {
     .insights-dialog { height: min(92dvh, 860px); }

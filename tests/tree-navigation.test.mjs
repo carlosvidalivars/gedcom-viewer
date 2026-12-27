@@ -44,8 +44,18 @@ test('pinching the trackpad and Ctrl/Meta+wheel zoom about the cursor', () => {
   send('wheel', { ctrlKey: true, deltaY: -25 });
   send('wheel', { metaKey: true, deltaY: 25 });
   assert.equal(pans.length, 0);
-  assert.ok(zooms[0][0] > 1 && zooms[1][0] < 1);
+  assert.ok(zooms[0][0] > 1.18 && zooms[1][0] < 0.85);
   assert.deepEqual(zooms.map(z => z.slice(1)), [[100, 120], [100, 120]]);
+
+  // Safari trackpad pinch gestures zoom incrementally around the pointer.
+  assert.ok(send('gesturestart', { scale: 1 }));
+  assert.ok(send('gesturechange', { scale: 1.5, clientX: 220, clientY: 180 }));
+  assert.ok(send('gesturechange', { scale: 1.2, clientX: 220, clientY: 180 }));
+  assert.ok(send('gestureend', { scale: 1.2 }));
+  assert.equal(zooms.length, 4);
+  assert.ok(Math.abs(zooms[2][0] - 1.5) < 1e-9);
+  assert.ok(Math.abs(zooms[3][0] - 0.8) < 1e-9);
+  assert.deepEqual(zooms[2].slice(1), [220, 180]);
 });
 
 test('jitter is a tap, while crossing the drag threshold uses the full displacement', () => {

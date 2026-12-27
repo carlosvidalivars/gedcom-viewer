@@ -8,8 +8,9 @@ export const eventNames: Record<string, string> = {
   BIRT: 'Nacimiento', DEAT: 'Fallecimiento', BAPM: 'Bautismo', CHR: 'Bautismo',
   BURI: 'Entierro', CREM: 'Cremación', OCCU: 'Profesión', RESI: 'Residencia',
   MARR: 'Matrimonio', DIV: 'Divorcio', ADOP: 'Adopción', EMIG: 'Emigración',
-  IMMI: 'Inmigración', CENS: 'Censo', EVEN: 'Evento', EDUC: 'Educación',
-  RETI: 'Jubilación', NATU: 'Naturalización', PROB: 'Sucesión', WILL: 'Testamento', ENGA: 'Compromiso',
+  IMMI: 'Inmigración', CENS: 'Censo', EVEN: 'Evento', FACT: 'Dato', EDUC: 'Educación',
+  RETI: 'Jubilación', NATU: 'Naturalización', PROB: 'Sucesión', WILL: 'Testamento',
+  ENGA: 'Compromiso', CHIL_BIRT: 'Nacimiento de hijo/a',
 };
 
 const gedcomCalendar = /@#D[^@]*@\s*/gi;
@@ -88,6 +89,13 @@ export function lifespanAge(birth: string, death: string): string {
   if (years < 0 || years > 125) return '';
   const prefix = b.approx || d.approx || !b.month || !d.month ? '≈ ' : '';
   return `${prefix}${years} ${years === 1 ? 'año' : 'años'}`;
+}
+
+export function formatEventAge(ageYears?: number, ageApprox?: boolean): string {
+  if (ageYears === undefined || ageYears < 0 || ageYears > 125) return '';
+  if (ageYears === 0) return ageApprox ? '≈ 0 años' : '< 1 año';
+  const prefix = ageApprox ? '≈ ' : '';
+  return `${prefix}${ageYears} ${ageYears === 1 ? 'año' : 'años'}`;
 }
 
 const gedcomDateWords: Record<string, string> = {

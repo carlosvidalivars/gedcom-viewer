@@ -33,6 +33,17 @@ export type Union = {
 export type Layout = { nodes: TreeNode[]; unions: Union[]; truncated: boolean };
 export type Stats = { people: number; families: number; root: string; warnings: string[]; warningCount: number };
 export type Event = { kind: string; date: string; place: string; value: string; lat?: number; lng?: number };
+export type LifeEvent = {
+  kind: string;
+  scope: 'personal' | 'family';
+  date?: string;
+  place?: string;
+  value?: string;
+  year?: number;
+  ageYears?: number;
+  ageApprox?: boolean;
+  related?: PersonLabel[];
+};
 export type Media = { path: string; title: string; crop?: PortraitCrop };
 export type Evidence = {
   notes: string[];
@@ -42,6 +53,7 @@ export type Evidence = {
 export type Details = PersonLabel & Evidence & {
   sex: string;
   events: Event[];
+  timeline?: LifeEvent[];
   families: (Evidence & { id: string; role: 'child' | 'adult'; adults: PersonLabel[]; children: PersonLabel[]; events: Event[] })[];
 };
 export type Kinship = (PersonLabel & { sex?: string; relation: string })[];
@@ -133,6 +145,24 @@ export type TreeInsights = {
   issues: QualityIssue[];
 };
 
+export type DirectoryPerson = PersonLabel & {
+  birth?: string;
+  death?: string;
+};
+export type DirectoryEntry = {
+  label: string;
+  normalized: string;
+  count: number;
+  earliestYear?: number;
+  latestYear?: number;
+  people: DirectoryPerson[];
+};
+export type TreeDirectory = {
+  totalPeople: number;
+  surnames: DirectoryEntry[];
+  places: DirectoryEntry[];
+};
+
 export interface Operations {
   load: { input: { bytes: ArrayBuffer }; output: Stats };
   layout: { input: { id: string; mode: Mode; depth: number; collapsed: Branches; showSiblings: boolean }; output: Layout };
@@ -141,6 +171,7 @@ export interface Operations {
   kinship: { input: { from: string; to: string }; output: Kinship };
   ancestorLocations: { input: { id: string }; output: AncestorLocations };
   insights: { input: { id: string }; output: TreeInsights };
+  directory: { input: Record<string, never>; output: TreeDirectory };
 }
 export type Request = { [K in keyof Operations]: { seq: number; type: K } & Operations[K]['input'] }[keyof Operations];
 export type Reply = { seq: number; value: unknown } | { seq: number; error: string };

@@ -823,7 +823,7 @@ export async function createRenderer(host: HTMLElement, actions: {
   const invalidateRect = () => { canvasRect = undefined; };
   window.addEventListener('scroll', invalidateRect, { ...options, passive: true, capture: true });
   window.addEventListener('resize', invalidateRect, { ...options, passive: true });
-  const point = (event: PointerEvent | WheelEvent) => {
+  const point = (event: { clientX: number; clientY: number }) => {
     const bounds = getCanvasRect();
     return { x: event.clientX - bounds.left, y: event.clientY - bounds.top };
   };

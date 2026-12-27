@@ -44,8 +44,9 @@
   import { clean, defaults, readSettings, repositoryKey, saveSettings, synchronize } from './lib/github';
   import type { Repo, RepositoryContext, Snapshot } from './lib/github';
   import { localMedia, portraitSource } from './lib/photo-source';
+  import { buildShareUrl, formatDeepLink, parseDeepLink, pushNavigation, stepNavigation, type DeepLinkState, type NavigationEntry } from './lib/deep-link';
   import type { createRenderer } from './lib/renderer';
-  import type { AncestorLocations, Branches, Details, Direction, Kinship, Layout, Mode, PersonLabel, SearchMatchField, SearchResult, SearchScope, Stats, TreeInsights, TreeNode } from './lib/types';
+  import type { AncestorLocations, Branches, Details, Direction, Kinship, Layout, Mode, PersonLabel, SearchMatchField, SearchResult, SearchScope, Stats, TreeDirectory, TreeInsights, TreeNode } from './lib/types';
 
   let engine: ReturnType<typeof connectEngine>;
   let renderer = $state.raw<Awaited<ReturnType<typeof createRenderer>>>();
@@ -60,6 +61,7 @@
   let selection = $state('');
   let selectionKey = $state<string>();
   const initialMode: Mode = 'relatives';
+  const zoomStep = 1.4;
   const allGenerations = 0;
   let mode = $state<Mode>(initialMode);
   let showSiblings = $state(false);
@@ -108,6 +110,10 @@
   let insightsError = $state('');
   let treeInsights = $state.raw<TreeInsights>();
   let insightsRequest = 0;
+  let treeDirectory = $state.raw<TreeDirectory>();
+  let directoryLoading = $state(false);
+  let directoryError = $state('');
+  let directoryRequest = 0;
   let tokenStoreLabel = $state<string>();
   let savedAccount = $state<string>();
   let diagnostics = $state(false);
@@ -147,10 +153,13 @@
       default: return compact ? 'Nombre, mote, lugar, año…' : 'Buscar por nombre, mote, lugar, oficio, año o ID';
     }
   });
-  let history = $state<string[]>([]);
+  let history = $state<NavigationEntry[]>([]);
   let historyIndex = $state(-1);
   const canBack = $derived(historyIndex > 0);
   const canForward = $derived(historyIndex >= 0 && historyIndex < history.length - 1);
+  let pendingDeepLink: DeepLinkState | undefined;
+  let applyingHash = false;
+  let navigationRequest = 0;
   let searchTimer: ReturnType<typeof setTimeout>;
   let blurTimer: ReturnType<typeof setTimeout>;
   let session = $state.raw<{ key: string; token: string }>();
@@ -190,8 +199,27 @@
     statusTimer = setTimeout(() => { statusToastVisible = false; }, 3500);
   });
 
+  $effect(() => {
+    if (!stats || !selection || !focus || applyingHash) return;
+    const nextHash = formatDeepLink({
+      person: selection,
+      focus,
+      mode,
+      depth,
+      siblings: showSiblings,
+      hybrid,
+    });
+    if (window.location.hash !== nextHash) {
+      const target = nextHash || `${window.location.pathname}${window.location.search}`;
+      try { window.history.replaceState(null, '', target); } catch { /* ignore restricted history */ }
+    }
+  });
+
   onMount(() => {
     mounted = true;
+    pendingDeepLink = parseDeepLink(window.location.hash);
+    const onHashChange = () => { void applyHashFromLocation(); };
+    window.addEventListener('hashchange', onHashChange);
     const media = window.matchMedia(compactViewport);
     compact = media.matches;
     if (compact) {
@@ -230,6 +258,7 @@
     void start();
     return () => {
       mounted = false;
+      window.removeEventListener('hashchange', onHashChange);
       media.removeEventListener('change', onMedia);
       clearTimeout(searchTimer);
       clearTimeout(blurTimer);
@@ -302,15 +331,25 @@
       if (candidate !== engine) candidate.destroy();
       throw error;
     }
+    const deepLink = !preserve ? pendingDeepLink : undefined;
+    if (!preserve) pendingDeepLink = undefined;
+    const targetView = preserve ?? (deepLink ? {
+      focus: deepLink.focus ?? deepLink.person ?? '',
+      selection: deepLink.person ?? deepLink.focus ?? '',
+      mode: deepLink.mode ?? initialMode,
+      depth: deepLink.depth ?? allGenerations,
+      showSiblings: deepLink.siblings ?? false,
+      hybrid: deepLink.hybrid ?? false,
+    } : undefined);
     let keepFocus = false;
     let keepSelection = false;
-    if (preserve) {
+    if (targetView) {
       const exists = async (id: string) => {
         if (!id) return false;
         try { await candidate.request('details', { id }); return true; }
         catch { return false; }
       };
-      [keepFocus, keepSelection] = await Promise.all([exists(preserve.focus), exists(preserve.selection)]);
+      [keepFocus, keepSelection] = await Promise.all([exists(targetView.focus), exists(targetView.selection)]);
     }
     if (!mounted) { candidate.destroy(); return; }
     if (candidate !== engine) {
@@ -325,15 +364,19 @@
     localTree = false;
     mediaFiles = [];
     stats = data;
-    const nextFocus = keepFocus && preserve ? preserve.focus : data.root;
-    const nextSelection = keepSelection && preserve ? preserve.selection : data.root;
+    const nextFocus = keepFocus && targetView ? targetView.focus
+      : keepSelection && targetView ? targetView.selection : data.root;
+    const nextSelection = keepSelection && targetView ? targetView.selection
+      : keepFocus && targetView ? targetView.focus : data.root;
+    const nextMode = targetView?.mode ?? initialMode;
+    const nextHybrid = nextMode === 'descendants' ? false : (targetView?.hybrid ?? false);
     focus = nextFocus;
     selection = nextSelection;
     selectionKey = undefined;
-    mode = preserve?.mode ?? initialMode;
-    showSiblings = preserve?.showSiblings ?? false;
-    depth = preserve?.depth ?? allGenerations;
-    hybrid = preserve?.hybrid ?? false;
+    mode = nextMode;
+    showSiblings = nextMode === 'relatives' ? (targetView?.showSiblings ?? false) : false;
+    depth = targetView?.depth ?? allGenerations;
+    hybrid = nextHybrid;
     renderer?.setHybrid(hybrid);
     branches = {};
     details = undefined;
@@ -350,12 +393,17 @@
     ancestorLocations = undefined;
     InsightsDialog = undefined;
     treeInsights = undefined;
+    treeDirectory = undefined;
+    directoryLoading = false;
+    directoryError = '';
+    directoryRequest++;
+    navigationRequest++;
     history = [];
     historyIndex = -1;
     recentPeople = [];
     renderer?.highlightPath([]);
     await updateLayout('fit');
-    await select(nextSelection, false, false, undefined, !compact);
+    await select(nextSelection, false, false, undefined, !compact || Boolean(deepLink && keepSelection));
   }
 
   async function importFile(file?: File) {
@@ -391,12 +439,16 @@
     selectionKey = key;
     path = undefined;
     renderer?.highlightPath([]);
-    if (recordHistory && history[historyIndex] !== id) {
-      const nextHistory = history.slice(0, historyIndex + 1);
-      nextHistory.push(id);
-      if (nextHistory.length > 60) nextHistory.shift();
-      history = nextHistory;
-      historyIndex = nextHistory.length - 1;
+    const willRefocus = Boolean(refocusIfHidden && layout && !selectedNode);
+    if (willRefocus) {
+      focus = id;
+      branches = {};
+    }
+    if (recordHistory) {
+      navigationRequest++;
+      const nextNav = pushNavigation(history, historyIndex, { selection: id, focus });
+      history = nextNav.history;
+      historyIndex = nextNav.index;
     }
     if (openPanel) {
       panel = true;
@@ -407,9 +459,7 @@
     }
     mobilePopover = null;
     renderer?.selection(selectedNode?.key ?? '', branches);
-    if (refocusIfHidden && layout && !selectedNode) {
-      focus = id;
-      branches = {};
+    if (willRefocus) {
       void updateLayout('focus');
     } else if (pan && selectedNode) renderer?.center(selectedNode.key);
     try {
@@ -426,16 +476,109 @@
     recentPeople = [person, ...recentPeople.filter(item => item.id !== person.id)].slice(0, 6);
   }
 
+  async function navigateHistory(delta: -1 | 1) {
+    if (busy) return;
+    const stepped = stepNavigation(history, historyIndex, delta);
+    if (!stepped.entry) return;
+    const ticket = ++navigationRequest;
+    const loaded = generation;
+    historyIndex = stepped.index;
+    const { selection: nextSelection, focus: nextFocus } = stepped.entry;
+    if (nextFocus && nextFocus !== focus) {
+      focus = nextFocus;
+      branches = {};
+      await updateLayout('focus');
+      if (ticket !== navigationRequest || loaded !== generation) return;
+    }
+    void select(nextSelection, true, true, undefined, true, false, panelExpanded);
+  }
+
   function goBack() {
-    if (!canBack) return;
-    historyIndex--;
-    void select(history[historyIndex], true, true, undefined, true, false, panelExpanded);
+    if (busy || !canBack) return;
+    void navigateHistory(-1);
   }
 
   function goForward() {
-    if (!canForward) return;
-    historyIndex++;
-    void select(history[historyIndex], true, true, undefined, true, false, panelExpanded);
+    if (busy || !canForward) return;
+    void navigateHistory(1);
+  }
+
+  async function applyHashFromLocation() {
+    if (!stats || busy) return;
+    const parsed = parseDeepLink(window.location.hash);
+    if (!parsed) return;
+    const loaded = generation;
+    const exists = async (id?: string) => {
+      if (!id) return false;
+      try { await engine.request('details', { id }); return true; }
+      catch { return false; }
+    };
+    const [hasFocus, hasPerson] = await Promise.all([exists(parsed.focus), exists(parsed.person)]);
+    if (loaded !== generation) return;
+    const nextFocus = hasFocus && parsed.focus ? parsed.focus
+      : hasPerson && parsed.person ? parsed.person : focus;
+    const nextSelection = hasPerson && parsed.person ? parsed.person
+      : hasFocus && parsed.focus ? parsed.focus : selection;
+    const nextMode = parsed.mode ?? initialMode;
+    const nextDepth = parsed.depth ?? allGenerations;
+    const nextSiblings = nextMode === 'relatives' ? (parsed.siblings ?? false) : false;
+    const nextHybrid = nextMode === 'descendants' ? false : (parsed.hybrid ?? false);
+    const layoutChanged = nextFocus !== focus || nextMode !== mode || nextDepth !== depth || nextSiblings !== showSiblings;
+    const hybridChanged = nextHybrid !== hybrid;
+    if (!layoutChanged && !hybridChanged && nextSelection === selection) return;
+
+    applyingHash = true;
+    try {
+      focus = nextFocus;
+      mode = nextMode;
+      depth = nextDepth;
+      showSiblings = nextSiblings;
+      if (hybridChanged) {
+        hybrid = nextHybrid;
+        renderer?.setHybrid(hybrid);
+      }
+      if (layoutChanged) {
+        branches = {};
+        await updateLayout('focus');
+      }
+    } finally {
+      applyingHash = false;
+    }
+    if (loaded === generation) {
+      await select(nextSelection, true, true, undefined, true, true, panelExpanded);
+    }
+  }
+
+  async function copyDeepLink(): Promise<boolean> {
+    if (!selection) return false;
+    const url = buildShareUrl(window.location.href, {
+      person: selection,
+      focus,
+      mode,
+      depth,
+      siblings: showSiblings,
+      hybrid,
+    });
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url);
+      } else {
+        const helper = document.createElement('textarea');
+        helper.value = url;
+        helper.setAttribute('readonly', '');
+        helper.style.position = 'fixed';
+        helper.style.opacity = '0';
+        document.body.appendChild(helper);
+        helper.select();
+        document.execCommand('copy');
+        helper.remove();
+      }
+      status = 'Enlace directo copiado';
+      return true;
+    } catch {
+      error = 'No se pudo copiar el enlace al portapapeles.';
+      return false;
+    }
   }
 
   function closePanel() {
@@ -484,6 +627,10 @@
     path = undefined;
     renderer?.highlightPath([]);
     branches = {};
+    navigationRequest++;
+    const nextNav = pushNavigation(history, historyIndex, { selection, focus });
+    history = nextNav.history;
+    historyIndex = nextNav.index;
     void updateLayout('focus');
   }
 
@@ -690,6 +837,28 @@
     } finally {
       if (ticket === insightsRequest && loaded === generation) {
         insightsLoading = false;
+      }
+    }
+  }
+
+  async function loadDirectory() {
+    if (!stats || treeDirectory || directoryLoading) return;
+    const ticket = ++directoryRequest;
+    const loaded = generation;
+    directoryLoading = true;
+    directoryError = '';
+    try {
+      const result = await engine.request('directory', {});
+      if (ticket === directoryRequest && loaded === generation) {
+        treeDirectory = result;
+      }
+    } catch (e) {
+      if (ticket === directoryRequest && loaded === generation) {
+        directoryError = describe(e);
+      }
+    } finally {
+      if (ticket === directoryRequest && loaded === generation) {
+        directoryLoading = false;
       }
     }
   }
@@ -943,10 +1112,10 @@
       searchInput?.focus();
     } else if (event.key === '+' || event.key === '=') {
       event.preventDefault();
-      renderer?.zoom(1.2);
+      renderer?.zoom(zoomStep);
     } else if (event.key === '-') {
       event.preventDefault();
-      renderer?.zoom(1 / 1.2);
+      renderer?.zoom(1 / zoomStep);
     } else if (event.key === '0') {
       event.preventDefault();
       renderer?.fit();
@@ -1331,7 +1500,7 @@
         <div class="tree-bottom">
           <div class="legend"><span class="marriage-key" aria-hidden="true"><svg viewBox="0 0 20 12" width="16" height="10" fill="none"><circle cx="7" cy="6" r="4" stroke="#b38a3e" stroke-width="1.5" /><circle cx="13" cy="6" r="4" stroke="#c9a050" stroke-width="1.5" /><path d="M9.6 2.8 A4 4 0 0 1 10.7 4.7" stroke="#fcf6e8" stroke-width="2.6" /><path d="M9.6 2.8 A4 4 0 0 1 10.7 4.7" stroke="#b38a3e" stroke-width="1.5" /></svg></span><span>Matrimonio</span>{#if hasUncertain}<span class="legend-divider"></span><span class="undocumented-key" aria-hidden="true"></span><span>Provisional / dudoso</span>{/if}<span class="legend-divider"></span><span>{layout?.nodes.length ?? 0} en vista</span></div>
           <div class="camera" role="group" aria-label="Controles del árbol">
-            <button type="button" class="icon-button camera-zoom" title="Alejar" aria-label="Alejar" disabled={!renderer || !layout} onclick={() => renderer?.zoom(1 / 1.2)}><Minus size={16} /></button>
+            <button type="button" class="icon-button camera-zoom" title="Alejar" aria-label="Alejar" disabled={!renderer || !layout} onclick={() => renderer?.zoom(1 / zoomStep)}><Minus size={16} /></button>
             <label class="zoom-readout" title="Elegir nivel de detalle">
               <b>{zoom}% <ChevronDown size={11} /></b><small>{zoomLabels[currentLevel]}</small>
               <select aria-label="Nivel de detalle del árbol" disabled={!renderer || !layout} value={currentLevel}
@@ -1341,7 +1510,7 @@
                 {/each}
               </select>
             </label>
-            <button type="button" class="icon-button camera-zoom" title="Acercar" aria-label="Acercar" disabled={!renderer || !layout} onclick={() => renderer?.zoom(1.2)}><Plus size={16} /></button>
+            <button type="button" class="icon-button camera-zoom" title="Acercar" aria-label="Acercar" disabled={!renderer || !layout} onclick={() => renderer?.zoom(zoomStep)}><Plus size={16} /></button>
             <div class="camera-rule camera-zoom"></div>
             <button type="button" class="icon-button inspect-person" title="Acercar a la persona seleccionada" aria-label="Acercar a la persona seleccionada"
               disabled={!renderer || !layout} onclick={() => renderer?.preset('story')}><ScanSearch size={17} /></button>
@@ -1370,7 +1539,7 @@
       {#if showFullPanel}
         {#if compact}<div class="sheet-backdrop" role="presentation" onclick={collapseFullPanel}></div>{/if}
         <PersonPanel {details} root={focus} node={selectedNode} flags={(Object.keys(branches[selectedNode?.key ?? ''] ?? {}) as Direction[])} {context} {path} {findLocalMedia}
-          {canBack} {canForward} {goBack} {goForward} {searchPeople} compare={compareKinship}
+          {canBack} {canForward} {goBack} {goForward} copyLink={isTauri() ? undefined : copyDeepLink} {searchPeople} compare={compareKinship}
           select={(id) => void select(id, true, true, undefined, true, true, true)} focus={refocus} branch={(direction) => { if (selectedNode) toggleBranch(selectedNode.key, direction); }} {calculate} close={collapseFullPanel} />
       {/if}
     </div>
@@ -1395,6 +1564,7 @@
   {#if MapDialog}<MapDialog data={ancestorLocations} loading={mapLoading} error={mapError}
     select={(id) => void select(id, true, true)} dismiss={() => { MapDialog = undefined; }} />{/if}
   {#if InsightsDialog}<InsightsDialog data={treeInsights} loading={insightsLoading} error={insightsError}
+    directory={treeDirectory} {directoryLoading} {directoryError} {loadDirectory}
     select={(id) => void select(id, true, true)} dismiss={() => { InsightsDialog = undefined; }} />{/if}
   {#if shortcutsOpen}
     <dialog class="shortcuts-dialog" bind:this={shortcutsDialog} aria-labelledby="shortcuts-title"

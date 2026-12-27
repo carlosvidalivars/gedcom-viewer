@@ -1,7 +1,9 @@
+mod directory;
 mod gedcom;
 mod graph;
 mod insights;
 mod search;
+mod timeline;
 
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
@@ -106,7 +108,7 @@ pub struct Tree {
     warning_count: usize,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PersonLabel<'a> {
     id: &'a str,
@@ -172,6 +174,7 @@ struct Details<'a> {
     alternate_names: &'a Vec<String>,
     sex: &'a str,
     events: &'a [Event],
+    timeline: Vec<timeline::LifeEvent<'a>>,
     #[serde(flatten)]
     evidence: EvidenceDetails<'a>,
     families: Vec<FamilyDetails<'a>>,
@@ -388,6 +391,7 @@ impl Tree {
             alternate_names: &person.alternate_names,
             sex: &person.sex,
             events: &person.events,
+            timeline: timeline::life_timeline(self, i),
             evidence: self.evidence_details(&person.evidence),
             families,
         })
@@ -424,5 +428,9 @@ impl Tree {
 
     pub fn insights(&self, id: &str) -> Result<String, String> {
         Ok(insights::compute(self, self.lookup(id)?))
+    }
+
+    pub fn directory(&self) -> String {
+        directory::compute(self)
     }
 }

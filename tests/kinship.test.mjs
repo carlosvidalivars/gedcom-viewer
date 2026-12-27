@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { describeKinship } from '../src/lib/kinship.ts';
-import { cardDate, life, lifespanAge } from '../src/lib/format.ts';
+import { cardDate, formatEventAge, life, lifespanAge } from '../src/lib/format.ts';
 
 function step(id, name, relation, sex) {
   return { id, name, relation, ...(sex ? { sex } : {}) };
@@ -94,6 +94,16 @@ test('lifespanAge calcula años exactos y aproximados sin resultados imposibles'
   assert.equal(lifespanAge('ABT 1933', '2018'), '≈ 85 años');
   assert.equal(lifespanAge('2000', '1990'), '');
   assert.equal(lifespanAge('', '2020'), '');
+});
+
+test('formatEventAge formatea edades exactas, aproximadas y menores de un año', () => {
+  assert.equal(formatEventAge(0, false), '< 1 año');
+  assert.equal(formatEventAge(0, true), '≈ 0 años');
+  assert.equal(formatEventAge(1, false), '1 año');
+  assert.equal(formatEventAge(24, false), '24 años');
+  assert.equal(formatEventAge(27, true), '≈ 27 años');
+  assert.equal(formatEventAge(-1, false), '');
+  assert.equal(formatEventAge(undefined, false), '');
 });
 
 test('cardDate y life formatean escapes de calendario y rangos GEDCOM en español', () => {

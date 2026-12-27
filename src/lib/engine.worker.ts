@@ -21,6 +21,7 @@ async function run(request: Request) {
     case 'kinship': return JSON.parse(tree.kinship(request.from, request.to));
     case 'ancestorLocations': return JSON.parse(tree.ancestor_locations(request.id));
     case 'insights': return JSON.parse(tree.insights(request.id));
+    case 'directory': return JSON.parse(tree.directory());
   }
 }
 

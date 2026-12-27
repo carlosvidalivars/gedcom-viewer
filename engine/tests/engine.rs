@@ -2051,3 +2051,184 @@ fn parses_gedcom7_crop_and_legacy_position_per_person_for_group_photos() {
     assert_eq!(pedro_media["crop"]["width"].as_f64().unwrap(), 200.0);
     assert_eq!(pedro_media["crop"]["height"].as_f64().unwrap(), 240.0);
 }
+
+#[test]
+fn details_builds_chronological_life_timeline_with_ages_and_family_events() {
+    let gedcom = "\
+0 HEAD
+1 CHAR UTF-8
+0 @I1@ INDI
+1 NAME Elena /Romero Vidal/
+1 SEX F
+1 DEAT
+2 DATE 10 MAY 2020
+2 PLAC Valencia, España
+1 BURI
+2 DATE 12 MAY 2020
+2 PLAC Cementerio General, Valencia
+1 OCCU Profesora
+1 BIRT
+2 DATE 12 MAY 1958
+2 PLAC Valencia, España
+1 BAPM
+2 DATE 20 MAY 1958
+1 RESI
+2 DATE 1975
+2 PLAC Madrid, España
+0 @I2@ INDI
+1 NAME Gabriel /Navarro/
+1 SEX M
+0 @I3@ INDI
+1 NAME Mateo /Navarro Romero/
+1 SEX M
+1 BIRT
+2 DATE 15 JUN 1985
+2 PLAC Valencia, España
+0 @I4@ INDI
+1 NAME Hijo SinFecha /Navarro/
+1 BIRT
+2 DATE (desconocida)
+0 @I5@ INDI
+1 NAME Hijo Postumo /Navarro Romero/
+1 BIRT
+2 DATE 20 AUG 2020
+0 @F1@ FAM
+1 HUSB @I2@
+1 WIFE @I1@
+1 CHIL @I3@
+1 CHIL @I4@
+1 CHIL @I5@
+1 MARR
+2 DATE 14 MAY 1982
+2 PLAC Alacant, España
+1 DIV
+2 DATE ABT 1991
+0 TRLR
+";
+    let tree = Tree::parse(gedcom.as_bytes()).unwrap();
+    let details = json(&tree.details("@I1@").unwrap());
+    let timeline = details["timeline"].as_array().unwrap();
+
+    let kinds: Vec<_> = timeline
+        .iter()
+        .map(|ev| ev["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "BIRT",
+            "BAPM",
+            "RESI",
+            "MARR",
+            "CHIL_BIRT",
+            "DIV",
+            "DEAT",
+            "BURI",
+            "CHIL_BIRT",
+            "OCCU"
+        ]
+    );
+
+    // BIRT has no age pill
+    assert!(timeline[0].get("ageYears").is_none());
+    assert_eq!(timeline[0]["year"], 1958);
+
+    // BAPM 8 days after birth -> exact 0 years (< 1 año)
+    assert_eq!(timeline[1]["ageYears"], 0);
+    assert!(timeline[1].get("ageApprox").is_none());
+
+    // RESI with year-only date -> approximate age 17
+    assert_eq!(timeline[2]["ageYears"], 17);
+    assert_eq!(timeline[2]["ageApprox"], true);
+
+    // MARR on 14 MAY 1982 (2 days after 24th birthday) -> exact 24, includes partner
+    assert_eq!(timeline[3]["ageYears"], 24);
+    assert!(timeline[3].get("ageApprox").is_none());
+    assert_eq!(timeline[3]["related"][0]["id"], "@I2@");
+
+    // CHIL_BIRT on 15 JUN 1985 -> exact 27, includes child
+    assert_eq!(timeline[4]["ageYears"], 27);
+    assert!(timeline[4].get("ageApprox").is_none());
+    assert_eq!(timeline[4]["related"][0]["id"], "@I3@");
+
+    // DIV ABT 1991 -> approximate age 33
+    assert_eq!(timeline[5]["ageYears"], 33);
+    assert_eq!(timeline[5]["ageApprox"], true);
+
+    // DEAT on 10 MAY 2020 (2 days before 62nd birthday) -> exact 61
+    assert_eq!(timeline[6]["ageYears"], 61);
+    assert!(timeline[6].get("ageApprox").is_none());
+
+    // Post-mortem BURI omits age
+    assert!(timeline[7].get("ageYears").is_none());
+
+    // Same-year posthumous child birth (Aug 2020 after May 2020 death) omits age
+    assert_eq!(timeline[8]["related"][0]["id"], "@I5@");
+    assert!(timeline[8].get("ageYears").is_none());
+
+    // Undated OCCU sorts after dated events with no year or age (unparseable child birth excluded)
+    assert!(timeline[9].get("year").is_none());
+    assert!(timeline[9].get("ageYears").is_none());
+    assert_eq!(timeline[9]["value"], "Profesora");
+}
+
+#[test]
+fn directory_indexes_all_surnames_and_places_with_particles_and_chronology() {
+    let mut gedcom = String::from("0 HEAD\n1 CHAR UTF-8\n");
+    // 14 distinct surnames (> insights top-12 cap) plus compound particle & accent variants
+    for i in 1..=14 {
+        gedcom.push_str(&format!(
+            "0 @I{i}@ INDI\n1 NAME Persona{i} /Apellido{i:02}/\n1 BIRT\n2 DATE {}\n2 PLAC Pueblo{i:02}, España\n",
+            1800 + i * 5
+        ));
+    }
+    gedcom.push_str(
+        "0 @I20@ INDI\n1 NAME Alonso /de Requena/\n1 BIRT\n2 DATE 1750\n2 PLAC Parroquia de San Juan, València, Valencia, España\n\
+         0 @I21@ INDI\n1 NAME Juana /de Requena Gómez/\n1 BIRT\n2 DATE 1720\n2 PLAC Valencia, España\n\
+         0 @I22@ INDI\n1 NAME Pedro /García/\n1 BIRT\n2 DATE 1890\n\
+         0 @I23@ INDI\n1 NAME María /Garcia/\n1 BIRT\n2 DATE 1885\n\
+         0 @F1@ FAM\n1 HUSB @I22@\n1 WIFE @I23@\n1 MARR\n2 DATE 1912\n2 PLAC Benissa, Alicante, España\n\
+         0 TRLR\n",
+    );
+    let tree = Tree::parse(gedcom.as_bytes()).unwrap();
+    let dir = json(&tree.directory());
+
+    assert_eq!(dir["totalPeople"], 18);
+    let surnames = dir["surnames"].as_array().unwrap();
+    let places = dir["places"].as_array().unwrap();
+
+    // Contains ALL 16 distinct surnames (14 + de Requena + García), not capped at 12
+    assert_eq!(surnames.len(), 16);
+    // Contains ALL 16 distinct localities (14 + València/Valencia + Benissa from MARR)
+    assert_eq!(places.len(), 16);
+
+    let requena = surnames
+        .iter()
+        .find(|entry| entry["normalized"] == "de requena")
+        .expect("compound surname particle preserved");
+    assert_eq!(requena["count"], 2);
+    assert_eq!(requena["earliestYear"], 1720);
+    assert_eq!(requena["latestYear"], 1750);
+    // Chronologically sorted by birth year: Juana (1720) before Alonso (1750)
+    assert_eq!(ids(&requena["people"]), ["@I21@", "@I20@"]);
+
+    let garcia = surnames
+        .iter()
+        .find(|entry| entry["normalized"] == "garcia")
+        .expect("accented and unaccented surname merged");
+    assert_eq!(garcia["count"], 2);
+    assert_eq!(ids(&garcia["people"]), ["@I23@", "@I22@"]);
+
+    let valencia = places
+        .iter()
+        .find(|entry| entry["normalized"] == "valencia")
+        .expect("accented València and Valencia merged");
+    assert_eq!(valencia["count"], 2);
+
+    let benissa = places
+        .iter()
+        .find(|entry| entry["normalized"] == "benissa")
+        .expect("marriage place indexed for both spouses");
+    assert_eq!(benissa["count"], 2);
+    assert_eq!(benissa["earliestYear"], 1912);
+}

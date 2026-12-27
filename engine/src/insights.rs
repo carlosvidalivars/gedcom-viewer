@@ -142,7 +142,7 @@ fn first_event_date(person: &Person, kind: &str) -> Option<((i32, u8, u8), bool)
         })
 }
 
-fn age_years(birth: (i32, u8, u8), death: (i32, u8, u8)) -> i32 {
+pub(crate) fn age_years(birth: (i32, u8, u8), death: (i32, u8, u8)) -> i32 {
     let mut years = death.0 - birth.0;
     if birth.1 > 0 && death.1 > 0 && (death.1 < birth.1 || (death.1 == birth.1 && death.2 < birth.2))
     {
@@ -151,7 +151,7 @@ fn age_years(birth: (i32, u8, u8), death: (i32, u8, u8)) -> i32 {
     years
 }
 
-fn short_locality(place: &str) -> Option<String> {
+pub(crate) fn short_locality(place: &str) -> Option<String> {
     let parts: Vec<&str> = place
         .split(',')
         .map(str::trim)
@@ -199,9 +199,39 @@ fn short_locality(place: &str) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
-fn primary_surname(person: &Person) -> Option<&str> {
+fn is_surname_particle(word: &str) -> bool {
+    matches!(
+        word.to_ascii_lowercase().as_str(),
+        "de" | "del"
+            | "la"
+            | "las"
+            | "los"
+            | "da"
+            | "do"
+            | "dos"
+            | "das"
+            | "di"
+            | "du"
+            | "van"
+            | "von"
+            | "san"
+            | "santa"
+    )
+}
+
+pub(crate) fn primary_surname(person: &Person) -> Option<&str> {
     if !person.surname.is_empty() {
-        return person.surname.split_whitespace().next();
+        let s = person.surname.trim();
+        let mut end = 0usize;
+        let mut iter = s.split_whitespace().peekable();
+        while let Some(word) = iter.next() {
+            let offset = word.as_ptr() as usize - s.as_ptr() as usize;
+            end = offset + word.len();
+            if !is_surname_particle(word) || iter.peek().is_none() {
+                break;
+            }
+        }
+        return (end > 0).then(|| &s[..end]);
     }
     let parts: Vec<&str> = person.name.split_whitespace().collect();
     if parts.len() >= 2 && person.name != "Nombre desconocido" {
