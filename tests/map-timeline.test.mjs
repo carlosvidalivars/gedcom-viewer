@@ -18,6 +18,16 @@ test('extractGedcomYear extrae años válidos con calificadores y rangos', () =>
   assert.equal(extractGedcomYear(''), null);
 });
 
+test('extractGedcomYear reconoce años antes de Cristo al final o con espacio', () => {
+  assert.equal(extractGedcomYear('500 B.C.'), -499);
+  assert.equal(extractGedcomYear('44 BC'), -43);
+  assert.equal(extractGedcomYear('120 a.C.'), -119);
+  assert.equal(extractGedcomYear('75 A.C.'), -74);
+  assert.equal(extractGedcomYear('90 AC'), -89);
+  assert.equal(extractGedcomYear('250 BCE'), -249);
+  assert.equal(extractGedcomYear('BET 500 B.C. AND 400 B.C.'), -499);
+});
+
 test('resolveEntryYear prioriza fecha del evento y cae a nacimiento o defunción', () => {
   assert.equal(resolveEntryYear('1955', '1929', '2009'), 1955);
   assert.equal(resolveEntryYear('', 'ABT 1933', '2018'), 1933);

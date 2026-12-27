@@ -132,12 +132,14 @@ struct TreeInsights<'a> {
     issues: Vec<QualityIssue<'a>>,
 }
 
-fn first_event_date(person: &Person, kind: &str) -> Option<(i32, u8, u8)> {
+fn first_event_date(person: &Person, kind: &str) -> Option<((i32, u8, u8), bool)> {
     person
         .events
         .iter()
         .filter(|e| e.kind == kind)
-        .find_map(|e| birth_order::parse(&e.date))
+        .find_map(|e| {
+            birth_order::parse(&e.date).map(|date| (date, birth_order::is_exact(&e.date)))
+        })
 }
 
 fn age_years(birth: (i32, u8, u8), death: (i32, u8, u8)) -> i32 {
@@ -214,6 +216,8 @@ pub(crate) fn compute(tree: &Tree, root: usize) -> String {
     // Precompute birth and death dates once per person.
     let mut births: Vec<Option<(i32, u8, u8)>> = Vec::with_capacity(count);
     let mut deaths: Vec<Option<(i32, u8, u8)>> = Vec::with_capacity(count);
+    let mut birth_exact: Vec<bool> = Vec::with_capacity(count);
+    let mut death_exact: Vec<bool> = Vec::with_capacity(count);
 
     let mut male = 0usize;
     let mut female = 0usize;
@@ -244,10 +248,16 @@ pub(crate) fn compute(tree: &Tree, root: usize) -> String {
             "F" => female += 1,
             _ => unknown_sex += 1,
         }
-        let birth = first_event_date(person, "BIRT");
-        let death = first_event_date(person, "DEAT");
+        let birth_info = first_event_date(person, "BIRT");
+        let death_info = first_event_date(person, "DEAT");
+        let birth = birth_info.map(|(date, _)| date);
+        let death = death_info.map(|(date, _)| date);
+        let is_birth_exact = birth_info.is_some_and(|(_, exact)| exact);
+        let is_death_exact = death_info.is_some_and(|(_, exact)| exact);
         births.push(birth);
         deaths.push(death);
+        birth_exact.push(is_birth_exact);
+        death_exact.push(is_death_exact);
 
         if let Some(b) = birth {
             with_birth_date += 1;
@@ -263,7 +273,7 @@ pub(crate) fn compute(tree: &Tree, root: usize) -> String {
             if earliest_person.is_none_or(|(y, _, _)| b.0 < y) {
                 earliest_person = Some((b.0, idx, birth_str));
             }
-            if person.name != "Nombre desconocido" {
+            if person.name != "Nombre desconocido" && is_birth_exact {
                 let norm_name = crate::gedcom::normalize(&person.name);
                 duplicate_buckets
                     .entry((norm_name, b.0))
@@ -276,7 +286,10 @@ pub(crate) fn compute(tree: &Tree, root: usize) -> String {
             earliest_year = Some(earliest_year.map_or(d.0, |y| y.min(d.0)));
             latest_year = Some(latest_year.map_or(d.0, |y| y.max(d.0)));
         }
-        if let (Some(b), Some(d)) = (birth, death) {
+        if let (Some(b), Some(d)) = (birth, death)
+            && is_birth_exact
+            && is_death_exact
+        {
             let age = age_years(b, d);
             if (0..=115).contains(&age) {
                 lifespan_sum += i64::from(age);
@@ -502,7 +515,10 @@ pub(crate) fn compute(tree: &Tree, root: usize) -> String {
         if issues.len() >= MAX_ISSUES {
             break;
         }
-        if let (Some(b), Some(d)) = (births[idx], deaths[idx]) {
+        if birth_exact[idx]
+            && death_exact[idx]
+            && let (Some(b), Some(d)) = (births[idx], deaths[idx])
+        {
             let age = age_years(b, d);
             if age < 0 {
                 issues.push(QualityIssue {
@@ -522,12 +538,16 @@ pub(crate) fn compute(tree: &Tree, root: usize) -> String {
         }
         // Check parent-child chronology
         if let Some(child_b) = births[idx] {
+            let child_exact = birth_exact[idx];
             for &f in &person.parents {
                 for &parent_idx in &tree.families[f].adults {
                     if issues.len() >= MAX_ISSUES {
                         break;
                     }
-                    if let Some(parent_b) = births[parent_idx] {
+                    if child_exact
+                        && birth_exact[parent_idx]
+                        && let Some(parent_b) = births[parent_idx]
+                    {
                         let parent_age = child_b.0 - parent_b.0;
                         if parent_age <= 0 {
                             issues.push(QualityIssue {
@@ -561,7 +581,10 @@ pub(crate) fn compute(tree: &Tree, root: usize) -> String {
                             });
                         }
                     }
-                    if let Some(parent_d) = deaths[parent_idx] {
+                    if child_exact
+                        && death_exact[parent_idx]
+                        && let Some(parent_d) = deaths[parent_idx]
+                    {
                         // Allow 1 year after father's death for posthumous children
                         let limit = if tree.people[parent_idx].sex == "M" {
                             parent_d.0 + 1
@@ -677,37 +700,14 @@ pub(crate) fn compute(tree: &Tree, root: usize) -> String {
             }
         }
     }
-    timeline.sort_by_key(|item| (item.year, item.month, item.day, item.kind));
     if timeline.len() > 500 {
-        // Keep lineage events prioritized if very large tree, otherwise sample evenly
-        let lineage_items = timeline.iter().filter(|i| i.in_lineage).count();
-        if lineage_items >= 500 {
-            timeline.retain(|i| i.in_lineage);
-            timeline.truncate(500);
-        } else {
-            let mut kept = Vec::with_capacity(500);
-            let mut others = Vec::new();
-            for item in timeline {
-                if item.in_lineage {
-                    kept.push(item);
-                } else {
-                    others.push(item);
-                }
-            }
-            let remaining = 500 - kept.len();
-            if others.len() > remaining && remaining > 0 {
-                let step = others.len() as f64 / remaining as f64;
-                for i in 0..remaining {
-                    let idx = ((i as f64) * step) as usize;
-                    kept.push(others.swap_remove(idx.min(others.len() - 1)));
-                }
-            } else {
-                kept.extend(others);
-            }
-            kept.sort_by_key(|item| (item.year, item.month, item.day, item.kind));
-            timeline = kept;
-        }
+        // Keep lineage events prioritized without fully sorting a huge event list.
+        timeline.select_nth_unstable_by_key(500, |item| {
+            (!item.in_lineage, item.year, item.month, item.day)
+        });
+        timeline.truncate(500);
     }
+    timeline.sort_unstable_by_key(|item| (item.year, item.month, item.day, item.kind));
 
     // Centuries
     let centuries: Vec<CenturyBucket> = century_counts

@@ -20,11 +20,15 @@ export function extractGedcomYear(raw?: string): number | null {
   if (!cleaned || /@#D(?!GREGORIAN@)/.test(cleaned)) return null;
   // For ranges ("BET 1898 AND 1902" / "FROM 1898 TO 1902"), take the first endpoint.
   const firstPart = cleaned.split(/\b(?:AND|TO)\b/)[0] ?? cleaned;
-  const match = firstPart.match(/\b(\d{3,4})\b/);
+  const eraPattern = /\b(?:BCE|B\.C\.|BC|A\.C\.|AC)(?=\s|$)/;
+  // Prefer 3-4 digit years (so day numbers like "12 MAY 1958" are ignored),
+  // but allow short B.C./A.C. years such as "44 BC".
+  const match = firstPart.match(/\b(\d{3,4})\b/)
+    ?? firstPart.match(/\b(\d{1,4})\s*(?:BCE|B\.C\.|BC|A\.C\.|AC)(?=\s|$)/);
   if (!match) return null;
   let year = Number(match[1]);
   if (!Number.isFinite(year) || year <= 0) return null;
-  if (/\b(?:BCE|B\.C\.)\b/.test(firstPart)) year = 1 - year;
+  if (eraPattern.test(firstPart)) year = 1 - year;
   return year;
 }
 

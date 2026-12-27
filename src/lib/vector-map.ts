@@ -35,7 +35,7 @@ class AtlasLayer extends MaplibreGL {
     const { style } = this.getContainer();
     style.width = `${x}px`;
     style.height = `${y}px`;
-    this.getMaplibreMap().resize();
+    this.getMaplibreMap()?.resize();
   }
 
   onRemove(map: L.Map) {

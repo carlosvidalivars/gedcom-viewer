@@ -2,9 +2,9 @@ mod arrangement;
 pub(crate) mod birth_order;
 mod branches;
 
-use crate::Tree;
+use crate::{PortraitCrop, Tree};
 use serde::Serialize;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use branches::Branches;
 
@@ -35,6 +35,8 @@ struct Node<'a> {
     milestone: Option<&'a crate::Event>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     portraits: Vec<&'a str>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    portrait_crops: BTreeMap<&'a str, PortraitCrop>,
     generation: i32,
     x: f32,
     y: f32,
@@ -200,6 +202,7 @@ pub(crate) fn layout(
                             || !event.value.is_empty())
                 }),
                 portraits: tree.portraits(p),
+                portrait_crops: tree.portrait_crops(p),
                 generation: at.generation,
                 x: x[slot] - offset,
                 y: ROW * at.generation as f32,

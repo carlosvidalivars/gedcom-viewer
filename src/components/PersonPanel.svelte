@@ -1,28 +1,42 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { onDestroy, tick } from 'svelte';
   import ArrowDown from '@lucide/svelte/icons/arrow-down';
   import ArrowLeft from '@lucide/svelte/icons/arrow-left';
   import ArrowRight from '@lucide/svelte/icons/arrow-right';
   import ArrowUp from '@lucide/svelte/icons/arrow-up';
   import CalendarDays from '@lucide/svelte/icons/calendar-days';
+  import Crop from '@lucide/svelte/icons/crop';
   import Crosshair from '@lucide/svelte/icons/crosshair';
   import FileText from '@lucide/svelte/icons/file-text';
   import Fingerprint from '@lucide/svelte/icons/fingerprint-pattern';
   import GitBranch from '@lucide/svelte/icons/git-branch';
+  import GitCompare from '@lucide/svelte/icons/git-compare';
   import MapPin from '@lucide/svelte/icons/map-pin';
+  import Printer from '@lucide/svelte/icons/printer';
+  import Search from '@lucide/svelte/icons/search';
   import X from '@lucide/svelte/icons/x';
   import Attachments from './Attachments.svelte';
+  import PortraitCropDialog from './PortraitCropDialog.svelte';
   import SourceDocumentDialog from './SourceDocumentDialog.svelte';
   import { cardDate, displayName, eventNames, life, lifespanAge } from '../lib/format';
   import { externalMedia, fetchMedia, isImage } from '../lib/github';
   import type { RepositoryContext } from '../lib/github';
   import { describeKinship } from '../lib/kinship';
   import type { LocalMedia } from '../lib/photo-source';
-  import type { Details, Direction, Evidence, Kinship, TreeNode } from '../lib/types';
+  import {
+    detectPortraitFrame,
+    getManualPortraitFocus,
+    onManualPortraitFocusChange,
+    portraitImageCss,
+    type PortraitFrame,
+  } from '../lib/portrait-framing';
+  import type { Details, Direction, Evidence, Kinship, PersonLabel, SearchResult, TreeNode } from '../lib/types';
 
-  let { details, root, node, flags, context, path, findLocalMedia, canBack = false, canForward = false, goBack, goForward, select, focus, branch, calculate, close }: {
+  let { details, root, node, flags, context, path, findLocalMedia, searchPeople, compare, canBack = false, canForward = false, goBack, goForward, select, focus, branch, calculate, close }: {
     details?: Details; root: string; node?: TreeNode; flags: Direction[]; context?: RepositoryContext;
     path?: Kinship; select: (id: string) => void; focus: () => void; branch: (direction: Direction) => void;
+    searchPeople: (query: string) => Promise<SearchResult[]>;
+    compare: (otherId: string, personId: string) => Promise<Kinship | undefined>;
     findLocalMedia: LocalMedia; canBack?: boolean; canForward?: boolean; goBack?: () => void; goForward?: () => void;
     calculate: () => void; close: () => void;
   } = $props();
@@ -31,6 +45,27 @@
   let openSource = $state.raw<Source>();
   let sourceButton: HTMLButtonElement | undefined;
   let portraitUrl = $state<string>();
+  let portraitUseCors = $state(true);
+  let portraitImgEl = $state<HTMLImageElement>();
+  let portraitFrame = $state<PortraitFrame>();
+  let portraitFrameRequest = 0;
+  let portraitFocusTick = $state(0);
+  let cropDialogOpen = $state(false);
+  let cropButton = $state<HTMLButtonElement>();
+  let portraitController: AbortController | undefined;
+  let portraitObjectUrl: string | undefined;
+  let loadedPortraitKey = '';
+
+  const stopPortraitFocusSync = onManualPortraitFocusChange(() => {
+    portraitFocusTick++;
+  });
+
+  async function closeCropDialog() {
+    const opener = cropButton;
+    cropDialogOpen = false;
+    await tick();
+    opener?.focus({ preventScroll: true });
+  }
 
   async function closeSource() {
     const opener = sourceButton;
@@ -44,47 +79,166 @@
   const otherEvents = $derived(details?.events.filter(event => event !== birth && event !== death) ?? []);
   const ageLabel = $derived(lifespanAge(birth?.date ?? '', death?.date ?? ''));
   const kinshipSummary = $derived(describeKinship(path));
+  const primaryPath = $derived(node?.portraits?.[0] ?? details?.media.find(m => isImage(m.path))?.path ?? '');
+  const primaryGedcomCrop = $derived(
+    primaryPath
+      ? (node?.portraitCrops?.[primaryPath] ?? details?.media.find(m => m.path === primaryPath)?.crop)
+      : undefined,
+  );
+  const manualFocus = $derived.by(() => {
+    void portraitFocusTick;
+    return details?.id && primaryPath ? getManualPortraitFocus(details.id, primaryPath) : undefined;
+  });
+
+  async function refreshPortraitFrame(img: HTMLImageElement | undefined) {
+    if (!img || !img.complete || !img.naturalWidth || !img.naturalHeight) return;
+    const ticket = ++portraitFrameRequest;
+    const frame = await detectPortraitFrame(img, {
+      manual: manualFocus,
+      gedcomCrop: primaryGedcomCrop,
+    });
+    if (ticket === portraitFrameRequest) {
+      portraitFrame = frame;
+    }
+  }
+
+  $effect(() => {
+    void manualFocus;
+    void primaryGedcomCrop;
+    const img = portraitImgEl;
+    if (img && img.complete && img.naturalWidth > 0) {
+      void refreshPortraitFrame(img);
+    }
+  });
 
   // Load a crisp avatar portrait for the profile header when available.
+  // The key prevents layout/branch refreshes from blanking or re-fetching the avatar.
   $effect(() => {
-    const primaryPath = node?.portraits?.[0] ?? details?.media.find(m => isImage(m.path))?.path;
+    const path = primaryPath;
     const repoContext = context;
     const localLookup = findLocalMedia;
+    const key = `${path}|${repoContext?.commit ?? ''}|${repoContext?.token ? '1' : '0'}`;
+    if (key === loadedPortraitKey) return;
+    loadedPortraitKey = key;
+    portraitController?.abort();
+    portraitController = undefined;
+    if (portraitObjectUrl) {
+      URL.revokeObjectURL(portraitObjectUrl);
+      portraitObjectUrl = undefined;
+    }
     portraitUrl = undefined;
-    if (!primaryPath) return;
+    portraitUseCors = true;
+    portraitFrame = undefined;
+    portraitFrameRequest++;
+    if (!path) return;
 
-    const remote = externalMedia(primaryPath);
+    const remote = externalMedia(path);
     if (remote) {
       portraitUrl = remote;
       return;
     }
 
     const controller = new AbortController();
-    let objectUrl: string | undefined;
+    portraitController = controller;
 
     void (async () => {
       try {
         if (repoContext && (repoContext.repo.auth === 'anonymous' || repoContext.token)) {
-          const result = await fetchMedia(repoContext, { path: primaryPath, title: '' }, controller.signal);
+          const result = await fetchMedia(repoContext, { path, title: '' }, controller.signal);
           if (controller.signal.aborted) return;
-          objectUrl = URL.createObjectURL(result.blob);
+          const objectUrl = URL.createObjectURL(result.blob);
+          portraitObjectUrl = objectUrl;
           portraitUrl = objectUrl;
         } else {
-          const file = localLookup(primaryPath);
+          const file = localLookup(path);
           if (!file || controller.signal.aborted) return;
-          objectUrl = URL.createObjectURL(file);
+          const objectUrl = URL.createObjectURL(file);
+          portraitObjectUrl = objectUrl;
           portraitUrl = objectUrl;
         }
       } catch {
         // Ignore portrait load errors in profile header
       }
     })();
-
-    return () => {
-      controller.abort();
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
-    };
   });
+
+  onDestroy(() => {
+    stopPortraitFocusSync();
+    portraitController?.abort();
+    if (portraitObjectUrl) URL.revokeObjectURL(portraitObjectUrl);
+    clearTimeout(compareTimer);
+  });
+
+  let compareOpen = $state(false);
+  let compareQuery = $state('');
+  let compareResults = $state<SearchResult[]>([]);
+  let compareSearching = $state(false);
+  let compareBusy = $state(false);
+  let compareTarget = $state<PersonLabel>();
+  let compareError = $state('');
+  let compareTimer: ReturnType<typeof setTimeout> | undefined;
+  let compareRequest = 0;
+  let lastDetailsId = '';
+
+  $effect(() => {
+    const id = details?.id ?? '';
+    if (id === lastDetailsId) return;
+    lastDetailsId = id;
+    clearTimeout(compareTimer);
+    compareRequest++;
+    compareOpen = false;
+    compareQuery = '';
+    compareResults = [];
+    compareSearching = false;
+    compareBusy = false;
+    compareTarget = undefined;
+    compareError = '';
+  });
+
+  function onCompareInput() {
+    clearTimeout(compareTimer);
+    const query = compareQuery.trim();
+    const ticket = ++compareRequest;
+    compareError = '';
+    compareTarget = undefined;
+    if (!query) {
+      compareResults = [];
+      compareSearching = false;
+      return;
+    }
+    compareSearching = true;
+    compareTimer = setTimeout(async () => {
+      try {
+        const found = await searchPeople(query);
+        if (ticket !== compareRequest) return;
+        compareResults = found.filter(person => person.id !== details?.id).slice(0, 7);
+      } catch (error) {
+        if (ticket !== compareRequest) return;
+        compareError = error instanceof Error ? error.message : String(error);
+      } finally {
+        if (ticket === compareRequest) compareSearching = false;
+      }
+    }, 140);
+  }
+
+  async function chooseCompare(person: SearchResult) {
+    if (!details?.id) return;
+    clearTimeout(compareTimer);
+    compareRequest++;
+    compareQuery = '';
+    compareResults = [];
+    compareTarget = person;
+    compareError = '';
+    compareBusy = true;
+    try {
+      const result = await compare(person.id, details.id);
+      if (!result) compareError = 'No se pudo calcular el parentesco.';
+    } catch (error) {
+      compareError = error instanceof Error ? error.message : String(error);
+    } finally {
+      compareBusy = false;
+    }
+  }
 
   let panelEl: HTMLElement | undefined;
   let dragY = $state(0);
@@ -144,6 +298,27 @@
     dragY = 0;
     if (down > 90 || (down > 36 && velocity > 0.45)) close();
   }
+
+  function dragZone(node: HTMLElement, options: { requireScrollTop?: boolean } = {}) {
+    let requireScrollTop = options.requireScrollTop ?? false;
+    const start = (event: TouchEvent) => beginSwipe(event, requireScrollTop);
+    const cancel = () => { swipeStart = undefined; draggingSheet = false; dragY = 0; };
+    node.addEventListener('touchstart', start, { passive: true });
+    node.addEventListener('touchmove', moveSwipe, { passive: false });
+    node.addEventListener('touchend', endSwipe, { passive: true });
+    node.addEventListener('touchcancel', cancel, { passive: true });
+    return {
+      update(next: { requireScrollTop?: boolean } = {}) {
+        requireScrollTop = next.requireScrollTop ?? false;
+      },
+      destroy() {
+        node.removeEventListener('touchstart', start);
+        node.removeEventListener('touchmove', moveSwipe);
+        node.removeEventListener('touchend', endSwipe);
+        node.removeEventListener('touchcancel', cancel);
+      },
+    };
+  }
 </script>
 
 {#snippet sourceEntry(source: Source)}
@@ -172,10 +347,7 @@
   <div
     class="panel-bar"
     role="presentation"
-    ontouchstart={(event) => beginSwipe(event, false)}
-    ontouchmove={moveSwipe}
-    ontouchend={endSwipe}
-    ontouchcancel={() => { swipeStart = undefined; draggingSheet = false; dragY = 0; }}
+    use:dragZone={{ requireScrollTop: false }}
   >
     <span><Fingerprint size={16} /> Ficha personal</span>
     <div class="panel-bar-actions">
@@ -183,6 +355,7 @@
         <button type="button" class="icon-button" aria-label="Persona anterior (Alt+←)" title="Persona anterior (Alt+←)" disabled={!canBack} onclick={goBack}><ArrowLeft size={16} /></button>
         <button type="button" class="icon-button" aria-label="Persona siguiente (Alt+→)" title="Persona siguiente (Alt+→)" disabled={!canForward} onclick={goForward}><ArrowRight size={16} /></button>
       {/if}
+      <button type="button" class="icon-button print-button" aria-label="Imprimir ficha" title="Imprimir ficha" onclick={() => window.print()}><Printer size={15} /><span>Imprimir ficha</span></button>
       <button type="button" class="icon-button panel-close" aria-label="Cerrar ficha" onclick={close}><X size={17} /></button>
     </div>
   </div>
@@ -190,13 +363,44 @@
     <div
       class="profile"
       role="presentation"
-      ontouchstart={(event) => beginSwipe(event, true)}
-      ontouchmove={moveSwipe}
-      ontouchend={endSwipe}
-      ontouchcancel={() => { swipeStart = undefined; draggingSheet = false; dragY = 0; }}
+      use:dragZone={{ requireScrollTop: true }}
     >
       {#if portraitUrl}
-        <img class="profile-avatar" src={portraitUrl} alt={displayName(details)} referrerpolicy="no-referrer" onerror={() => { portraitUrl = undefined; }} />
+        <div class="profile-avatar-wrap">
+          <div class="profile-avatar-frame">
+            <img
+              bind:this={portraitImgEl}
+              class="profile-avatar-img"
+              class:is-framed={Boolean(portraitFrame)}
+              src={portraitUrl}
+              alt=""
+              crossorigin={externalMedia(primaryPath) && portraitUseCors ? 'anonymous' : undefined}
+              referrerpolicy="no-referrer"
+              style={portraitFrame ? portraitImageCss(portraitFrame) : undefined}
+              onload={(event) => void refreshPortraitFrame(event.currentTarget as HTMLImageElement)}
+              onerror={() => {
+                if (externalMedia(primaryPath) && portraitUseCors) {
+                  portraitUseCors = false;
+                  return;
+                }
+                portraitUrl = undefined;
+                portraitFrame = undefined;
+              }}
+            />
+          </div>
+          {#if portraitFrame}
+            <button
+              bind:this={cropButton}
+              type="button"
+              class="profile-avatar-edit"
+              title="Encuadrar rostro del retrato"
+              aria-label="Encuadrar rostro del retrato"
+              onclick={() => { cropDialogOpen = true; }}
+            >
+              <Crop size={12} />
+            </button>
+          {/if}
+        </div>
       {/if}
       <h2>{displayName(details)}</h2>
       {#if details.alternateNames?.length}<p class="profile-alternate-names">{details.alternateNames.join(' · ')}</p>{/if}
@@ -207,8 +411,8 @@
       {/if}
       <div class="profile-actions">
         <button class="focus-button" type="button" onclick={focus} disabled={details.id === root}><Crosshair size={16} /> {details.id === root ? 'Persona central' : 'Centrar aquí'}</button>
-        {#if node?.canUp}<button class="icon-button branch-button" type="button" title={(!node.upFamilies.length || flags.includes('up')) ? 'Expandir ascendencia' : 'Contraer ascendencia'} aria-label={(!node.upFamilies.length || flags.includes('up')) ? 'Expandir ascendencia' : 'Contraer ascendencia'} onclick={() => branch('up')}><ArrowUp size={16} class={(!node.upFamilies.length || flags.includes('up')) ? 'muted' : ''} /></button>{/if}
-        {#if node?.canDown}<button class="icon-button branch-button" type="button" title={(!node.downFamilies.length || flags.includes('down')) ? 'Expandir descendencia' : 'Contraer descendencia'} aria-label={(!node.downFamilies.length || flags.includes('down')) ? 'Expandir descendencia' : 'Contraer descendencia'} onclick={() => branch('down')}><ArrowDown size={16} class={(!node.downFamilies.length || flags.includes('down')) ? 'muted' : ''} /></button>{/if}
+        {#if node?.canUp}<button class="icon-button branch-button" type="button" title={(!node.upFamilies.length || flags.includes('up')) ? 'Expandir ascendencia' : 'Contraer ascendencia'} aria-label={(!node.upFamilies.length || flags.includes('up')) ? 'Expandir ascendencia' : 'Contraer ascendencia'} aria-expanded={flags.includes('up')} onclick={() => branch('up')}><ArrowUp size={16} class={(!node.upFamilies.length || flags.includes('up')) ? 'muted' : ''} /></button>{/if}
+        {#if node?.canDown}<button class="icon-button branch-button" type="button" title={(!node.downFamilies.length || flags.includes('down')) ? 'Expandir descendencia' : 'Contraer descendencia'} aria-label={(!node.downFamilies.length || flags.includes('down')) ? 'Expandir descendencia' : 'Contraer descendencia'} aria-expanded={flags.includes('down')} onclick={() => branch('down')}><ArrowDown size={16} class={(!node.downFamilies.length || flags.includes('down')) ? 'muted' : ''} /></button>{/if}
       </div>
     </div>
 
@@ -263,26 +467,69 @@
       </section>
     {/if}
 
-    {#if details.id !== root}
-      <section>
-        <button class="focus-button kinship" type="button" onclick={calculate}><GitBranch size={16} /> Ver parentesco con la persona central</button>
-        {#if path}
-          {#if path.length}
-            {#if kinshipSummary}
-              <div class="kinship-badge">
-                <strong>{kinshipSummary}</strong>
-                <span>{path.length - 1} {path.length - 1 === 1 ? 'paso' : 'pasos'}</span>
-              </div>
-            {/if}
-            <ol class="kinship-steps">
-              {#each path as step (step.id)}
-                <li><button class="link-row" type="button" onclick={() => select(step.id)}><span>{displayName(step)}</span><ArrowRight size={14} /></button><small>{step.relation}</small></li>
+    <section class="kinship-section">
+      {#if details.id !== root}
+        <button class="focus-button kinship" type="button" onclick={() => { compareTarget = undefined; calculate(); }}><GitBranch size={16} /> Ver parentesco con la persona central</button>
+      {/if}
+      <button class="secondary-button kinship-compare-toggle" type="button" aria-expanded={compareOpen}
+        aria-controls="kinship-compare-panel"
+        onclick={() => {
+          compareOpen = !compareOpen;
+          compareError = '';
+          if (!compareOpen) { clearTimeout(compareTimer); compareRequest++; compareQuery = ''; compareResults = []; compareSearching = false; compareTarget = undefined; }
+        }}>
+        <GitCompare size={16} /> Comparar con otra persona…
+      </button>
+      {#if compareOpen}
+        <div class="kinship-compare" id="kinship-compare-panel">
+          <label class="compare-label" for={`kinship-compare-input-${details.id}`}>Buscar otra persona</label>
+          <div class="compare-field">
+            <Search size={15} />
+            <input id={`kinship-compare-input-${details.id}`} type="search" bind:value={compareQuery} oninput={onCompareInput}
+              placeholder="Nombre, mote, lugar o ID…" autocomplete="off" />
+          </div>
+          {#if compareSearching}<p class="quiet" role="status">Buscando…</p>{/if}
+          {#if compareResults.length}
+            <ul class="compare-results" aria-label="Personas para comparar">
+              {#each compareResults as person (person.id)}
+                <li>
+                  <button type="button" class="link-row" onclick={() => void chooseCompare(person)}>
+                    <span class="compare-person">
+                      <strong>{displayName(person)}</strong>
+                      {#if life(person.birth ?? '', person.death ?? '')}<small>{life(person.birth ?? '', person.death ?? '')}</small>{/if}
+                    </span>
+                    <ArrowRight size={14} />
+                  </button>
+                </li>
               {/each}
-            </ol>
-          {:else}<p class="quiet">No se encontró un vínculo familiar.</p>{/if}
-        {/if}
-      </section>
-    {/if}
+            </ul>
+          {:else if compareQuery.trim() && !compareSearching}
+            <p class="quiet">Sin coincidencias.</p>
+          {/if}
+          {#if compareTarget}
+            <p class="quiet compare-target">
+              {#if compareBusy}Calculando parentesco con <strong>{compareTarget.name}</strong>…{:else}Comparando con <strong>{compareTarget.name}</strong>{/if}
+            </p>
+          {/if}
+          {#if compareError}<p class="inline-error" role="alert">{compareError}</p>{/if}
+        </div>
+      {/if}
+      {#if path}
+        {#if path.length}
+          {#if kinshipSummary}
+            <div class="kinship-badge">
+              <strong>{kinshipSummary}</strong>
+              <span>{path.length - 1} {path.length - 1 === 1 ? 'paso' : 'pasos'}</span>
+            </div>
+          {/if}
+          <ol class="kinship-steps">
+            {#each path as step, index (step.id + '-' + index)}
+              <li><button class="link-row" type="button" onclick={() => select(step.id)}><span>{displayName(step)}</span><ArrowRight size={14} /></button><small>{step.relation}</small></li>
+            {/each}
+          </ol>
+        {:else}<p class="quiet">No se encontró un vínculo familiar.</p>{/if}
+      {/if}
+    </section>
 
     {#if details.notes.length}
       <section><h3>Notas</h3>{#each details.notes as note}<p class="note">{note}</p>{/each}</section>
@@ -304,4 +551,16 @@
 {#if openSource}
   <SourceDocumentDialog title={openSource.title} media={openSource.media} links={openSource.links}
     {context} {findLocalMedia} dismiss={closeSource} />
+{/if}
+
+{#if cropDialogOpen && details && portraitUrl && portraitFrame && primaryPath}
+  <PortraitCropDialog
+    personId={details.id}
+    personName={displayName(details)}
+    path={primaryPath}
+    imageUrl={portraitUrl}
+    currentFrame={portraitFrame}
+    hasManualOverride={Boolean(manualFocus)}
+    dismiss={closeCropDialog}
+  />
 {/if}

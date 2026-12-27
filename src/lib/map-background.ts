@@ -43,25 +43,31 @@ function basicMap(map: L.Map, getMarkers: () => L.LatLng[]) {
       const zoom = map.getZoom();
       const pins = getMarkers().map(position => map.latLngToContainerPoint(position));
       const size = map.getSize();
-      const taken: L.Point[] = [];
+      const taken: { x: number; y: number; halfWidth: number }[] = [];
       for (const [lat, lng, name, minZoom] of cities) {
         if (minZoom > zoom || !bounds.contains([lat, lng])) continue;
         const point = map.latLngToContainerPoint([lat, lng]);
+        // 14px labels average roughly 8.5px per character; include a small gap.
+        const halfWidth = (name.length * 8.5) / 2 + 4;
         // Keep a city name near its coordinates even when a pin covers them.
-        const halfWidth = Math.min(50, name.length * 4 + 5);
         if (point.y < 55 || point.y > size.y - 28 || point.x < halfWidth || point.x > size.x - halfWidth) continue;
-        if (taken.some(p => Math.abs(p.x - point.x) < 100 && Math.abs(p.y - point.y) < 24)) continue;
+        if (taken.some(label =>
+          Math.abs(label.x - point.x) < label.halfWidth + halfWidth
+          && Math.abs(label.y - point.y) < 24)) continue;
         const offset = [0, -12, 12, -24, 24, -36, 36].find(dy => {
           const y = point.y + dy;
           return y >= 55 && y <= size.y - 28
             && !pins.some(p => Math.abs(p.x - point.x) < halfWidth + 24 && Math.abs(p.y - y) < 34)
-            && !taken.some(p => Math.abs(p.x - point.x) < 100 && Math.abs(p.y - y) < 24);
+            && !taken.some(label =>
+              Math.abs(label.x - point.x) < label.halfWidth + halfWidth
+              && Math.abs(label.y - y) < 24);
         });
         if (offset === undefined) continue;
-        taken.push(L.point(point.x, point.y + offset));
+        taken.push({ x: point.x, y: point.y + offset, halfWidth });
         const text = document.createElement('span');
         text.textContent = name;
-        const icon = L.divIcon({ className: 'map-city', html: text, iconSize: [100, 20], iconAnchor: [50, 10 - offset] });
+        text.style.top = `${offset}px`;
+        const icon = L.divIcon({ className: 'map-city', html: text, iconSize: undefined });
         L.marker([lat, lng], { icon, pane: 'cities', interactive: false, keyboard: false }).addTo(labels);
       }
     };

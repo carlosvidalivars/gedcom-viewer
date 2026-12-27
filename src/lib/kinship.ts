@@ -121,7 +121,7 @@ export function describeKinship(path: Kinship | undefined): string {
 
   // Direct spouse
   if (rels.length === 1 && rels[0] === 'Pareja') {
-    return gendered(sex, 'Pareja / Esposo', 'Pareja / Esposa', 'Pareja');
+    return gendered(sex, 'Esposo', 'Esposa', 'Cónyuge');
   }
 
   // Single affinity hop (in-laws)

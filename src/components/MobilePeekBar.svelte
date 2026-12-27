@@ -90,6 +90,22 @@
       close();
     }
   }
+
+  function swipeAction(node: HTMLElement) {
+    const cancel = () => { swipe = undefined; dragging = false; dragY = 0; };
+    node.addEventListener('touchstart', beginSwipe, { passive: true });
+    node.addEventListener('touchmove', moveSwipe, { passive: false });
+    node.addEventListener('touchend', endSwipe, { passive: true });
+    node.addEventListener('touchcancel', cancel, { passive: true });
+    return {
+      destroy() {
+        node.removeEventListener('touchstart', beginSwipe);
+        node.removeEventListener('touchmove', moveSwipe);
+        node.removeEventListener('touchend', endSwipe);
+        node.removeEventListener('touchcancel', cancel);
+      },
+    };
+  }
 </script>
 
 {#if person}
@@ -102,10 +118,7 @@
     <div
       class="peek-drag-zone"
       role="presentation"
-      ontouchstart={beginSwipe}
-      ontouchmove={moveSwipe}
-      ontouchend={endSwipe}
-      ontouchcancel={() => { swipe = undefined; dragging = false; dragY = 0; }}
+      use:swipeAction
     >
       <span class="peek-handle" aria-hidden="true"></span>
       <div class="peek-head">
@@ -139,6 +152,7 @@
           class="icon-button branch-button peek-branch-btn"
           title={(!node.upFamilies.length || flags.includes('up')) ? 'Expandir ascendencia' : 'Contraer ascendencia'}
           aria-label={(!node.upFamilies.length || flags.includes('up')) ? 'Expandir ascendencia' : 'Contraer ascendencia'}
+          aria-expanded={flags.includes('up')}
           onclick={() => branch('up')}
         >
           <ArrowUp size={16} class={(!node.upFamilies.length || flags.includes('up')) ? 'muted' : ''} />
@@ -150,6 +164,7 @@
           class="icon-button branch-button peek-branch-btn"
           title={(!node.downFamilies.length || flags.includes('down')) ? 'Expandir descendencia' : 'Contraer descendencia'}
           aria-label={(!node.downFamilies.length || flags.includes('down')) ? 'Expandir descendencia' : 'Contraer descendencia'}
+          aria-expanded={flags.includes('down')}
           onclick={() => branch('down')}
         >
           <ArrowDown size={16} class={(!node.downFamilies.length || flags.includes('down')) ? 'muted' : ''} />

@@ -21,56 +21,87 @@
   let branches = $state<string[]>([]);
   let branchStatus = $state('');
   let branchError = $state('');
-  let branchRetry = $state(0);
+  let branchRequest = 0;
+  let branchController: AbortController | undefined;
   let dialog: HTMLDialogElement;
-  onMount(() => { dialog.showModal(); });
+  let opener: HTMLElement | null = null;
 
-  $effect(() => {
-    void branchRetry;
+  onMount(() => {
+    opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    dialog.showModal();
+    void loadBranches();
+    return () => {
+      branchRequest++;
+      branchController?.abort();
+      if (dialog.open) dialog.close();
+      const target = opener;
+      opener = null;
+      if (target?.isConnected) target.focus({ preventScroll: true });
+    };
+  });
+
+  async function loadBranches() {
+    const ticket = ++branchRequest;
+    branchController?.abort();
+    const controller = new AbortController();
+    branchController = controller;
+    const { signal } = controller;
     const repository = { owner: draft.owner.trim(), name: draft.name.trim() };
     const authenticated = draft.auth === 'token';
-    const enteredToken = authenticated ? token.trim() || sessionToken : '';
-    const storedAccount = authenticated && !enteredToken && tokenStoreLabel ? credentialAccount(repository) : undefined;
     branches = [];
     branchStatus = '';
     branchError = '';
     if (!validRepositoryName(repository) || forgetting) return;
-    if (authenticated && !enteredToken && !storedAccount) {
-      branchStatus = 'Introduce el token para ver las ramas.';
-      return;
+
+    let accessToken = '';
+    if (authenticated) {
+      const entered = token.trim();
+      const sessionAccess = sessionToken;
+      const storedAccount = !entered && !sessionAccess && tokenStoreLabel ? credentialAccount(repository) : undefined;
+      if (!entered && !sessionAccess && !storedAccount) {
+        branchStatus = 'Introduce el token para ver las ramas.';
+        return;
+      }
+      branchStatus = 'Cargando ramas…';
+      if (entered || sessionAccess) {
+        accessToken = entered || sessionAccess;
+      } else if (storedAccount) {
+        try { accessToken = await readToken(storedAccount) ?? ''; }
+        catch { accessToken = ''; }
+        if (signal.aborted || ticket !== branchRequest) return;
+      }
+      if (!accessToken) {
+        branchStatus = 'Introduce el token para ver las ramas.';
+        return;
+      }
+    } else {
+      branchStatus = 'Cargando ramas…';
     }
 
-    const controller = new AbortController();
-    const { signal } = controller;
-    branchStatus = 'Cargando ramas…';
-    const timer = setTimeout(async () => {
-      try {
-        const accessToken = storedAccount ? await readToken(storedAccount) ?? '' : enteredToken;
-        if (signal.aborted) return;
-        if (authenticated && !accessToken) {
-          branchStatus = 'Introduce el token para ver las ramas.';
-          return;
-        }
-        const available = await listBranches(repository, accessToken, signal);
-        if (signal.aborted) return;
-        branches = available;
-        branchStatus = available.length ? '' : 'El repositorio no tiene ramas.';
-      } catch (reason) {
-        if (signal.aborted) return;
-        branchStatus = '';
-        const detail = reason instanceof Error ? reason.message : String(reason);
-        branchError = `No se pudieron cargar las ramas. ${detail}`;
-      }
-    }, 400);
-    return () => { clearTimeout(timer); controller.abort(); };
-  });
+    try {
+      const available = await listBranches(repository, accessToken, signal);
+      if (signal.aborted || ticket !== branchRequest) return;
+      branches = available;
+      branchStatus = available.length ? '' : 'El repositorio no tiene ramas.';
+    } catch (reason) {
+      if (signal.aborted || ticket !== branchRequest) return;
+      branchStatus = '';
+      const detail = reason instanceof Error ? reason.message : String(reason);
+      branchError = `No se pudieron cargar las ramas. ${detail}`;
+    }
+  }
 
   async function forgetToken() {
     forgetting = true;
     token = '';
     remember = false;
     try { await forget(); }
-    finally { forgetting = false; }
+    finally {
+      forgetting = false;
+      branches = [];
+      branchError = '';
+      branchStatus = draft.auth === 'token' ? 'Introduce el token para ver las ramas.' : '';
+    }
   }
 </script>
 
@@ -82,32 +113,42 @@
       ? 'Introduce el token de esta sesión para actualizar el árbol al abrir el visor.'
       : 'Carga el GEDCOM y sus adjuntos desde una rama del repositorio.'}</p>
     <div class="form-grid">
-      <label>Propietario<input bind:value={draft.owner} placeholder="usuario" required /></label>
-      <label>Repositorio<input bind:value={draft.name} placeholder="mi-arbol" required /></label>
-      <label>Rama
-        {#if branches.length}
-          <select bind:value={draft.branch} required>
-            {#if !branches.includes(draft.branch)}
-              <option value={draft.branch}>{draft.branch ? `${draft.branch} (no disponible)` : 'Elige una rama'}</option>
-            {/if}
-            {#each branches as branch (branch)}<option value={branch}>{branch}</option>{/each}
-          </select>
-        {:else}
-          <input bind:value={draft.branch} aria-describedby={branchStatus || branchError ? 'branch-status' : undefined} required />
-        {/if}
-      </label>
+      <label>Propietario<input bind:value={draft.owner} placeholder="usuario" required
+        onblur={() => { if (validRepositoryName({ owner: draft.owner.trim(), name: draft.name.trim() })) void loadBranches(); }} /></label>
+      <label>Repositorio<input bind:value={draft.name} placeholder="mi-arbol" required
+        onblur={() => { if (validRepositoryName({ owner: draft.owner.trim(), name: draft.name.trim() })) void loadBranches(); }} /></label>
+      <div class="branch-field">
+        <label>Rama
+          {#if branches.length}
+            <select bind:value={draft.branch} required>
+              {#if !branches.includes(draft.branch)}
+                <option value={draft.branch}>{draft.branch ? `${draft.branch} (no disponible)` : 'Elige una rama'}</option>
+              {/if}
+              {#each branches as branch (branch)}<option value={branch}>{branch}</option>{/each}
+            </select>
+          {:else}
+            <input bind:value={draft.branch} aria-describedby={branchStatus || branchError ? 'branch-status' : undefined} required />
+          {/if}
+        </label>
+        <button class="secondary-button branch-load" type="button" onclick={() => void loadBranches()} disabled={busy || forgetting}
+          title="Cargar ramas del repositorio">Cargar ramas</button>
+      </div>
       <label>Sincronización<select aria-label="Sincronización" bind:value={draft.sync}><option value="manual">Manual</option><option value="startup">Al abrir el visor</option></select></label>
       {#if branchStatus || branchError}
         <div class="span-two token-status">
           <span id="branch-status" role="status">{branchError || branchStatus}</span>
-          {#if branchError}<button class="secondary-button" type="button" onclick={() => branchRetry++} disabled={busy}>Reintentar</button>{/if}
+          {#if branchError}<button class="secondary-button" type="button" onclick={() => void loadBranches()} disabled={busy}>Reintentar</button>{/if}
         </div>
       {/if}
       <label class="span-two">Ruta del GEDCOM<input bind:value={draft.gedcom} placeholder="familia.ged" required /></label>
       <label class="span-two">Ruta base de adjuntos<input bind:value={draft.mediaBase} placeholder="Carpeta del GEDCOM" /></label>
-      <label class="span-two">Autenticación<select aria-label="Autenticación" bind:value={draft.auth}><option value="token">Token personal (PAT)</option><option value="anonymous">Anónima · repositorio público</option></select></label>
+      <label class="span-two">Autenticación<select aria-label="Autenticación" value={draft.auth}
+        onchange={(event) => { draft.auth = event.currentTarget.value as Repo['auth']; void loadBranches(); }}>
+        <option value="token">Token personal (PAT)</option><option value="anonymous">Anónima · repositorio público</option></select></label>
       {#if draft.auth === 'token'}
-        <label class="span-two">Token de acceso<input bind:value={token} type="password" autocomplete="off" placeholder={tokenAvailable ? 'Déjalo vacío para reutilizar el token' : 'Token con permiso Contents: read'} />
+        <label class="span-two">Token de acceso<input bind:value={token} type="password" autocomplete="off"
+          placeholder={tokenAvailable ? 'Déjalo vacío para reutilizar el token' : 'Token con permiso Contents: read'}
+          onblur={() => { if (draft.auth === 'token') void loadBranches(); }} />
           {#if !tokenStoreLabel}<small>El token se conserva en memoria durante esta sesión.</small>{/if}
         </label>
         {#if remembered}

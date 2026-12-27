@@ -81,15 +81,18 @@ async function github(url: string, token: string, accept: string, signal?: Abort
   throw new Error(message);
 }
 
+const maxBranchPages = 20;
+
 export async function listBranches(repo: RepositoryName, token: string, signal?: AbortSignal) {
   const branches = new Set<string>();
   const endpoint = `${repoRoot(repo)}/branches?per_page=100`;
-  for (let page = 1; ; page++) {
+  for (let page = 1; page <= maxBranchPages; page++) {
     const response = await github(`${endpoint}&page=${page}`, token, 'application/vnd.github+json', signal);
     const entries: { name: string }[] = await response.json();
     for (const { name } of entries) branches.add(name);
-    if (!response.headers.get('link')?.includes('rel="next"')) return [...branches];
+    if (page === maxBranchPages || !response.headers.get('link')?.includes('rel="next"')) return [...branches];
   }
+  return [...branches];
 }
 
 async function readChunks(response: Response, limit: number) {

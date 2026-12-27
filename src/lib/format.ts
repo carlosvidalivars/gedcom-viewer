@@ -12,17 +12,49 @@ export const eventNames: Record<string, string> = {
   RETI: 'Jubilación', NATU: 'Naturalización', PROB: 'Sucesión', WILL: 'Testamento', ENGA: 'Compromiso',
 };
 
+const gedcomCalendar = /@#D[^@]*@\s*/gi;
+
+function stripCalendar(date: string) {
+  return date.replace(gedcomCalendar, '').replace(/\s+/g, ' ').trim();
+}
+
+function singleYear(raw: string): string | undefined {
+  const date = stripCalendar(raw);
+  if (!date || /\d\/\d/.test(date)) return undefined;
+  const match = date.match(/\b\d{3,4}\b/g);
+  if (!match || match.length !== 1) return undefined;
+  const upper = date.toUpperCase();
+  if (/^(?:ABT|CAL|EST)\b/.test(upper)) return `≈ ${match[0]}`;
+  if (/^BEF\b/.test(upper)) return `< ${match[0]}`;
+  if (/^AFT\b/.test(upper)) return `> ${match[0]}`;
+  return match[0];
+}
+
 export function life(birth: string, death: string) {
-  const year = (date: string) => {
-    const match = date.match(/\b\d{3,4}\b/g);
-    if (!match || match.length !== 1 || /@#D|\d\/\d/.test(date)) return date;
-    if (/^(?:ABT|CAL|EST)\b/.test(date)) return `≈ ${match[0]}`;
-    if (date.startsWith('BEF ')) return `< ${match[0]}`;
-    if (date.startsWith('AFT ')) return `> ${match[0]}`;
-    return match[0];
+  const year = (raw: string) => {
+    const date = stripCalendar(raw);
+    if (!date) return '';
+    const range = /^BET\s+(.+?)\s+AND\s+(.+)$/i.exec(date)
+      ?? /^FROM\s+(.+?)\s+TO\s+(.+)$/i.exec(date);
+    if (range) {
+      const start = singleYear(range[1]);
+      const end = singleYear(range[2]);
+      if (start && end) return `${start}–${end}`;
+    }
+    const from = /^FROM\s+(.+)$/i.exec(date);
+    if (from) {
+      const value = singleYear(from[1]);
+      if (value) return `desde ${value}`;
+    }
+    const to = /^TO\s+(.+)$/i.exec(date);
+    if (to) {
+      const value = singleYear(to[1]);
+      if (value) return `hasta ${value}`;
+    }
+    return singleYear(date) ?? translateDateWords(date);
   };
   if (!birth && !death) return '';
-  return [birth ? year(birth) : '¿?', death ? year(death) : ''].filter(Boolean).join(' – ');
+  return [birth ? year(birth) || '¿?' : '¿?', death ? year(death) : ''].filter(Boolean).join(' – ');
 }
 
 const gedcomMonthIndex: Record<string, number> = {
@@ -31,8 +63,9 @@ const gedcomMonthIndex: Record<string, number> = {
 };
 
 function parseYearMonthDay(raw: string): { year: number; month: number; day: number; approx: boolean } | undefined {
-  if (!raw || /@#D|\d\/\d/.test(raw)) return undefined;
-  const upper = raw.trim().toUpperCase();
+  const cleanedDate = stripCalendar(raw);
+  if (!cleanedDate || /\d\/\d/.test(cleanedDate)) return undefined;
+  const upper = cleanedDate.toUpperCase();
   const approx = /^(?:ABT|CAL|EST|BEF|AFT|BET|FROM)\b/.test(upper);
   const cleaned = upper.replace(/^(?:ABT|CAL|EST|BEF|AFT)\s+/, '');
   const single = cleaned.match(/^(?:(\d{1,2})\s+)?(?:([A-Z]{3})\s+)?(\d{3,4})$/);
@@ -64,9 +97,23 @@ const gedcomDateWords: Record<string, string> = {
   BET: 'entre', AND: 'y', FROM: 'desde', TO: 'hasta',
 };
 
-export function cardDate(date: string) {
-  if (!/^(?:[A-Z]{2,4} |\d)/.test(date) || /[@()]/.test(date)) return date;
+function translateDateWords(date: string) {
   return date.replace(/\b[A-Z]{2,4}\b/g, word => gedcomDateWords[word] ?? word);
+}
+
+export function cardDate(date: string) {
+  const cleaned = stripCalendar(date);
+  if (!cleaned) return '';
+  const between = /^BET\s+(.+?)\s+AND\s+(.+)$/i.exec(cleaned);
+  if (between) return `entre ${translateDateWords(between[1].trim())} y ${translateDateWords(between[2].trim())}`;
+  const fromTo = /^FROM\s+(.+?)\s+TO\s+(.+)$/i.exec(cleaned);
+  if (fromTo) return `desde ${translateDateWords(fromTo[1].trim())} hasta ${translateDateWords(fromTo[2].trim())}`;
+  const from = /^FROM\s+(.+)$/i.exec(cleaned);
+  if (from) return `desde ${translateDateWords(from[1].trim())}`;
+  const to = /^TO\s+(.+)$/i.exec(cleaned);
+  if (to) return `hasta ${translateDateWords(to[1].trim())}`;
+  if (!/^(?:[A-Z]{2,4} |\d)/.test(cleaned) || /[@()]/.test(cleaned)) return cleaned;
+  return translateDateWords(cleaned);
 }
 
 export function marriageLocality(place: string) {

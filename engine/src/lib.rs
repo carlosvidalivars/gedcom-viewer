@@ -4,7 +4,7 @@ mod insights;
 mod search;
 
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use wasm_bindgen::prelude::*;
 
 #[derive(Default, Serialize, Clone)]
@@ -54,10 +54,23 @@ struct Evidence {
     max_quay: Option<u8>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PortraitCrop {
+    pub(crate) x: f32,
+    pub(crate) y: f32,
+    pub(crate) width: f32,
+    pub(crate) height: f32,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) normalized: bool,
+}
+
 #[derive(Default, Clone, Serialize)]
 struct Media {
     path: String,
     title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    crop: Option<PortraitCrop>,
 }
 
 enum MediaTarget {
@@ -69,6 +82,7 @@ struct Attachment {
     target: MediaTarget,
     portrait: bool,
     primary: bool,
+    crop: Option<PortraitCrop>,
 }
 
 #[derive(Default)]
@@ -125,10 +139,18 @@ struct FamilyDetails<'a> {
 }
 
 #[derive(Serialize)]
+struct MediaDetails<'a> {
+    path: &'a str,
+    title: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    crop: Option<PortraitCrop>,
+}
+
+#[derive(Serialize)]
 struct SourceDetails<'a> {
     id: &'a str,
     title: &'a str,
-    media: Vec<&'a Media>,
+    media: Vec<MediaDetails<'a>>,
     links: &'a [String],
 }
 
@@ -136,7 +158,7 @@ struct SourceDetails<'a> {
 struct EvidenceDetails<'a> {
     notes: Vec<&'a str>,
     sources: Vec<SourceDetails<'a>>,
-    media: Vec<&'a Media>,
+    media: Vec<MediaDetails<'a>>,
 }
 
 #[derive(Serialize)]
@@ -180,19 +202,44 @@ impl Tree {
         }
     }
 
-    fn attachments<'a>(&'a self, links: &'a [Attachment]) -> Vec<&'a Media> {
+    fn attachments<'a>(&'a self, links: &'a [Attachment]) -> Vec<MediaDetails<'a>> {
         links
             .iter()
-            .flat_map(|attachment| self.attached(attachment))
+            .flat_map(|attachment| {
+                self.attached(attachment)
+                    .iter()
+                    .map(move |media| MediaDetails {
+                        path: media.path.as_str(),
+                        title: media.title.as_str(),
+                        crop: attachment.crop.or(media.crop),
+                    })
+            })
             .collect()
     }
 
     pub(crate) fn portraits<'a>(&'a self, person: &'a Person) -> Vec<&'a str> {
+        self.portrait_entries(person)
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect()
+    }
+
+    pub(crate) fn portrait_crops<'a>(&'a self, person: &'a Person) -> BTreeMap<&'a str, PortraitCrop> {
+        let mut crops = BTreeMap::new();
+        for (path, crop) in self.portrait_entries(person) {
+            if let Some(crop) = crop {
+                crops.entry(path).or_insert(crop);
+            }
+        }
+        crops
+    }
+
+    fn portrait_entries<'a>(&'a self, person: &'a Person) -> Vec<(&'a str, Option<PortraitCrop>)> {
         let links = &person.evidence.media;
         if links.is_empty() {
             return Vec::new();
         }
-        let mut paths = Vec::new();
+        let mut entries: Vec<(&'a str, Option<PortraitCrop>)> = Vec::new();
         for primary in [true, false] {
             for attachment in links
                 .iter()
@@ -209,13 +256,21 @@ impl Tree {
                                 .iter()
                                 .any(|allowed| ext.eq_ignore_ascii_case(allowed))
                         });
-                    if supported && !paths.contains(&path) {
-                        paths.push(path);
+                    if !supported {
+                        continue;
+                    }
+                    let crop = attachment.crop.or(media.crop);
+                    if let Some(existing) = entries.iter_mut().find(|(seen, _)| *seen == path) {
+                        if existing.1.is_none() {
+                            existing.1 = crop;
+                        }
+                    } else {
+                        entries.push((path, crop));
                     }
                 }
             }
         }
-        paths
+        entries
     }
 
     pub(crate) fn is_uncertain(evidence: &Evidence) -> bool {
@@ -235,7 +290,15 @@ impl Tree {
                     media: source.map_or_else(Vec::new, |source| {
                         let media = self.attachments(&source.media);
                         if media.is_empty() {
-                            source.note_media.iter().collect()
+                            source
+                                .note_media
+                                .iter()
+                                .map(|item| MediaDetails {
+                                    path: item.path.as_str(),
+                                    title: item.title.as_str(),
+                                    crop: item.crop,
+                                })
+                                .collect()
                         } else {
                             media
                         }

@@ -12,41 +12,77 @@ pub(super) fn key(person: &Person) -> (bool, i32, u8, u8) {
     (date.is_none(), year, month, day)
 }
 
+pub(crate) fn is_exact(value: &str) -> bool {
+    let mut saw_date = false;
+    for token in value.split_whitespace() {
+        let token = token.to_ascii_uppercase();
+        match token.as_str() {
+            "GREGORIAN" | "@#DGREGORIAN@" | "@#DJULIAN@" => continue,
+            "ABT" | "CAL" | "EST" | "BEF" | "AFT" | "BET" | "FROM" | "TO" => return false,
+            _ => {
+                saw_date = true;
+                break;
+            }
+        }
+    }
+    saw_date
+}
+
+fn parse_year(token: &str) -> Option<i32> {
+    if !token.is_empty() && token.bytes().all(|byte| byte.is_ascii_digit()) {
+        let year: i32 = token.parse().ok()?;
+        return (year != 0).then_some(year);
+    }
+    // Old-style double years such as 1720/21 and 1720/1721 use the first year
+    // as the recorded reference year.
+    let (year, alternate) = token.split_once('/')?;
+    if !(3..=4).contains(&year.len())
+        || !matches!(alternate.len(), 2 | 4)
+        || !year.bytes().all(|byte| byte.is_ascii_digit())
+        || !alternate.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let year: i32 = year.parse().ok()?;
+    (year != 0).then_some(year)
+}
+
 pub(crate) fn parse(value: &str) -> Option<DateKey> {
     let value = value.to_ascii_uppercase();
     let mut parts: Vec<_> = value.split_whitespace().collect();
     // Qualified dates retain their recorded reference date for layout ordering.
     // A range uses its first endpoint, without estimating an unrecorded birth date.
-    if let Some(&qualifier @ ("ABT" | "CAL" | "EST" | "BEF" | "AFT" | "BET" | "FROM" | "TO")) =
-        parts.first()
-    {
-        parts.remove(0);
-        let separator = match qualifier {
-            "BET" => Some("AND"),
-            "FROM" => Some("TO"),
-            _ => None,
-        };
-        if let Some(end) =
-            separator.and_then(|separator| parts.iter().position(|&part| part == separator))
-        {
-            parts.truncate(end);
+    let mut qualifier: Option<&str> = None;
+    loop {
+        match parts.first().copied() {
+            Some("GREGORIAN" | "@#DGREGORIAN@" | "@#DJULIAN@") => {
+                parts.remove(0);
+            }
+            Some(first @ ("ABT" | "CAL" | "EST" | "BEF" | "AFT" | "BET" | "FROM" | "TO"))
+                if qualifier.is_none() =>
+            {
+                qualifier = Some(first);
+                parts.remove(0);
+            }
+            _ => break,
         }
     }
-    if matches!(parts.first(), Some(&"GREGORIAN" | &"@#DGREGORIAN@")) {
-        parts.remove(0);
+    let separator = match qualifier {
+        Some("BET") => Some("AND"),
+        Some("FROM") => Some("TO"),
+        _ => None,
+    };
+    if let Some(end) =
+        separator.and_then(|separator| parts.iter().position(|&part| part == separator))
+    {
+        parts.truncate(end);
     }
     let bce = matches!(parts.last(), Some(&"BCE" | &"B.C."));
     if bce {
         parts.pop();
     }
-    let (&year, rest) = parts.split_last()?;
-    if !year.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    let mut year: i32 = year.parse().ok()?;
-    if year == 0 {
-        return None;
-    }
+    let (&year_token, rest) = parts.split_last()?;
+    let mut year = parse_year(year_token)?;
     if bce {
         year = 1 - year;
     }
@@ -87,7 +123,7 @@ fn month_number(value: &str) -> Option<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::{key, parse};
+    use super::{is_exact, key, parse};
     use crate::{Event, Person};
 
     #[test]
@@ -102,7 +138,13 @@ mod tests {
             ("FROM 1898 TO 1902", (1898, 0, 0)),
             ("29 FEB 2000", (2000, 2, 29)),
             ("@#DGREGORIAN@ 2 JAN 1900", (1900, 1, 2)),
+            ("@#DJULIAN@ 2 JAN 1900", (1900, 1, 2)),
+            ("ABT @#DJULIAN@ 2 JAN 1900", (1900, 1, 2)),
             ("GREGORIAN 2 JAN 1900", (1900, 1, 2)),
+            ("12 FEB 1720/21", (1720, 2, 12)),
+            ("1720/1721", (1720, 0, 0)),
+            ("@#DJULIAN@ 1720/21", (1720, 0, 0)),
+            ("BET 1700/01 AND 1702", (1700, 0, 0)),
             ("553 BCE", (-552, 0, 0)),
         ] {
             assert_eq!(parse(value), Some(expected), "{value}");
@@ -114,10 +156,33 @@ mod tests {
             "31 APR 1900",
             "0 JAN 1900",
             "0",
+            "1720/",
+            "1720/2a",
+            "0/1",
             "JULIAN 1900",
             "@#DHEBREW@ 5530",
         ] {
             assert_eq!(parse(value), None, "{value}");
+        }
+    }
+
+    #[test]
+    fn distinguishes_exact_from_bounded_and_approximate_dates() {
+        for value in ["1900", "14 FEB 1900", "@#DJULIAN@ 2 JAN 1900"] {
+            assert!(is_exact(value), "{value}");
+        }
+        for value in [
+            "ABT 1900",
+            "CAL 1900",
+            "EST 1900",
+            "BEF 1900",
+            "AFT 1900",
+            "BET 1898 AND 1902",
+            "FROM 1898 TO 1902",
+            "TO 1902",
+            "",
+        ] {
+            assert!(!is_exact(value), "{value}");
         }
     }
 
