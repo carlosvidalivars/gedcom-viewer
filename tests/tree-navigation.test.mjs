@@ -29,6 +29,15 @@ function controls(overrides = {}) {
   return { send, pans, zooms, taps, doubleTaps, navigation, listener, canvas };
 }
 
+test('vertical wheel zooms around the cursor and prevents page scrolling', () => {
+  const { send, pans, zooms } = controls();
+  assert.ok(send('wheel', { deltaY: -100 }));
+  assert.ok(send('wheel', { deltaY: 3, deltaMode: 1, clientX: 240, clientY: 80 }));
+  assert.equal(pans.length, 0);
+  assert.ok(zooms[0][0] > 1 && zooms[1][0] < 1);
+  assert.deepEqual(zooms.map(z => z.slice(1)), [[100, 120], [240, 80]]);
+});
+
 test('two-axis scroll and Shift+wheel pan without zoom, including line and page units', () => {
   const { send, pans, zooms } = controls();
   assert.ok(send('wheel', { deltaX: 11, deltaY: -3 }));

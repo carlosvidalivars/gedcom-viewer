@@ -1546,7 +1546,7 @@
   </main>
 
   <footer>
-    <div class="footer-status">{busy ? 'Procesando…' : status || 'Un clic selecciona y otro centra. Arrastra o usa la rueda para moverte. Mayús + rueda desplaza en horizontal y Ctrl + rueda cambia el zoom.'}</div>
+    <div class="footer-status">{busy ? 'Procesando…' : status || 'Un clic selecciona y otro centra. Arrastra para moverte y usa la rueda para acercar o alejar. Mayús + rueda desplaza en horizontal.'}</div>
     <div class="footer-actions">
       <button type="button" class="shortcut-trigger" onclick={() => void openShortcuts()} title="Atajos de teclado (?)" aria-label="Ver atajos de teclado">
         <Keyboard size={14} /><span>Atajos</span><kbd>?</kbd>

@@ -53,8 +53,9 @@ export function bindTreeNavigation(canvas: HTMLCanvasElement, actions: Navigatio
     const mode = event.deltaMode;
     const dx = event.deltaX * (mode === 2 ? canvas.clientWidth : mode === 1 ? 16 : 1);
     const dy = event.deltaY * (mode === 2 ? canvas.clientHeight : mode === 1 ? 16 : 1);
-    if (event.ctrlKey || event.metaKey) {
-      // Trackpad pinch also arrives as Ctrl+wheel.
+    // Keep two-axis trackpad scrolling for panning. Pinch arrives as Ctrl+wheel.
+    const modifiedZoom = event.ctrlKey || event.metaKey;
+    if (modifiedZoom || (!event.shiftKey && dx === 0 && dy !== 0)) {
       const { x, y } = actions.point(event);
       actions.zoom(Math.exp(Math.max(-wheelZoomLimit, Math.min(wheelZoomLimit, -dy * wheelZoomSensitivity))), x, y);
     } else if (event.shiftKey) {
